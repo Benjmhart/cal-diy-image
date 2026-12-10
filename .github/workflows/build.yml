@@ -1,0 +1,91 @@
+# Builds calcom/cal.diy at the commit in CALDIY_COMMIT with runner.Dockerfile as its last stage, boots it against
+# Postgres, scans it, and pushes ghcr.io/<owner>/cal.diy:<commit> and :latest. Modeled on upstream's
+# .github/actions/docker-build-and-test (its build needs the database reachable).
+name: build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+env:
+  PGUSER: unicorn_user
+  PGPASS: magical_password
+  PGDB: calendso
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Upstream at the pinned commit
+        run: |
+          sha=$(cat CALDIY_COMMIT)
+          echo "SHA=$sha" >> "$GITHUB_ENV"
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/cal.diy" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          repository: calcom/cal.diy
+          ref: ${{ env.SHA }}
+          path: src
+      - name: Swap in the slim runner stage
+        working-directory: src
+        run: |
+          grep -qx 'FROM node:22 AS runner' Dockerfile   # upstream changed its Dockerfile: look before bumping
+          sed '/^FROM node:22 AS runner$/,$d' Dockerfile > Dockerfile.min
+          cat ../runner.Dockerfile >> Dockerfile.min
+      - name: Free disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Start database
+        working-directory: src
+        run: |
+          grep -o '^[^#]*' .env.example > .env
+          docker compose up -d database
+      - uses: docker/setup-buildx-action@v3
+        with:
+          driver-opts: network=container:database
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: src
+          file: src/Dockerfile.min
+          load: true
+          push: false
+          platforms: linux/amd64
+          tags: ${{ env.IMAGE }}:${{ env.SHA }}
+          build-args: |
+            NEXT_PUBLIC_WEBAPP_URL=http://localhost:3000
+            NEXT_PUBLIC_API_V2_URL=http://localhost:5555/api/v2
+            NEXT_PUBLIC_LICENSE_CONSENT=agree
+            CALCOM_TELEMETRY_DISABLED=1
+            DATABASE_URL=postgresql://${{ env.PGUSER }}:${{ env.PGPASS }}@database:5432/${{ env.PGDB }}
+      - name: Boot test (/auth/login answers)
+        run: |
+          docker run -d --name cal --network stack -p 3000:3000 \
+            -e DATABASE_HOST=database:5432 \
+            -e DATABASE_URL=postgresql://$PGUSER:$PGPASS@database/$PGDB \
+            -e DATABASE_DIRECT_URL=postgresql://$PGUSER:$PGPASS@database/$PGDB \
+            -e NEXTAUTH_SECRET=$(openssl rand -hex 32) -e CALENDSO_ENCRYPTION_KEY=$(openssl rand -hex 16) \
+            "$IMAGE:$SHA"
+          for i in $(seq 1 90); do
+            code=$(curl -o /dev/null -s -w '%{http_code}' http://localhost:3000/auth/login || true)
+            if [ "$code" = 200 ] || [ "$code" = 307 ]; then echo "up after $((i*5)) s"; exit 0; fi
+            sleep 5
+          done
+          docker logs cal | tail -50; exit 1
+      - name: Size
+        run: docker image ls "$IMAGE"
+      - name: Trivy (report only)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.58.1 \
+            image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 "$IMAGE:$SHA"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push
+        run: |
+          docker tag "$IMAGE:$SHA" "$IMAGE:latest"
+          docker push "$IMAGE:$SHA"
+          docker push "$IMAGE:latest"
