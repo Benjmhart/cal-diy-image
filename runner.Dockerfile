@@ -3,7 +3,7 @@
 FROM builder AS assemble
 ARG NEXT_PUBLIC_WEBAPP_URL=http://localhost:3000
 WORKDIR /calcom
-COPY scripts scripts
+COPY --chmod=755 scripts scripts
 RUN set -e; o=/out; s=apps/web/.next/standalone; \
   cp -a $s $o; cp -a apps/web/.next/static $o/apps/web/.next/static; cp -a apps/web/public $o/apps/web/public; \
   mkdir $o/prisma $o/scripts; cp -a packages/prisma/schema.prisma packages/prisma/migrations $o/prisma/; \
