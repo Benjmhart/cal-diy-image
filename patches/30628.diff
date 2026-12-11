@@ -1,0 +1,882 @@
+diff --git a/apps/api/v2/src/modules/conferencing/controllers/conferencing.controller.ts b/apps/api/v2/src/modules/conferencing/controllers/conferencing.controller.ts
+index 0b3ed6b1c0bb..f279759b195e 100644
+--- a/apps/api/v2/src/modules/conferencing/controllers/conferencing.controller.ts
++++ b/apps/api/v2/src/modules/conferencing/controllers/conferencing.controller.ts
+@@ -15,6 +15,7 @@ import {
+ import { GetDefaultConferencingAppOutputResponseDto } from "@/modules/conferencing/outputs/get-default-conferencing-app.output";
+ import { SetDefaultConferencingAppOutputResponseDto } from "@/modules/conferencing/outputs/set-default-conferencing-app.output";
+ import { ConferencingService } from "@/modules/conferencing/services/conferencing.service";
++import { getSafeConferencingRedirectUrl } from "@/modules/conferencing/utils/get-safe-conferencing-redirect-url";
+ import { UserWithProfile } from "@/modules/users/users.repository";
+ import { HttpService } from "@nestjs/axios";
+ import { Logger } from "@nestjs/common";
+@@ -148,7 +149,13 @@ export class ConferencingController {
+       throw new BadRequestException("Missing `state` query param");
+     }
+ 
+-    const decodedCallbackState: OAuthCallbackState = JSON.parse(state);
++    let decodedCallbackState: OAuthCallbackState;
++    try {
++      decodedCallbackState = JSON.parse(state);
++    } catch {
++      throw new BadRequestException("Malformed `state` query param");
++    }
++
+     try {
+       if (error) {
+         throw new BadRequestException(error_description);
+@@ -163,10 +170,12 @@ export class ConferencingController {
+         };
+         try {
+           const response = await this.httpService.axiosRef.get(url, { params, headers });
+-          const redirectUrl = response.data?.url || decodedCallbackState.onErrorReturnTo || "";
++          const redirectUrl = getSafeConferencingRedirectUrl(
++            response.data?.url ?? decodedCallbackState.onErrorReturnTo
++          );
+           return { url: redirectUrl };
+         } catch (err) {
+-          const fallbackUrl = decodedCallbackState.onErrorReturnTo || "";
++          const fallbackUrl = getSafeConferencingRedirectUrl(decodedCallbackState.onErrorReturnTo);
+           return { url: fallbackUrl };
+         }
+       }
+@@ -177,7 +186,7 @@ export class ConferencingController {
+         this.logger.error(error.message);
+       }
+       return {
+-        url: decodedCallbackState.onErrorReturnTo ?? "",
++        url: getSafeConferencingRedirectUrl(decodedCallbackState.onErrorReturnTo),
+       };
+     }
+   }
+diff --git a/apps/api/v2/src/modules/conferencing/utils/get-safe-conferencing-redirect-url.spec.ts b/apps/api/v2/src/modules/conferencing/utils/get-safe-conferencing-redirect-url.spec.ts
+new file mode 100644
+index 000000000000..305ebc76aced
+--- /dev/null
++++ b/apps/api/v2/src/modules/conferencing/utils/get-safe-conferencing-redirect-url.spec.ts
+@@ -0,0 +1,40 @@
++import { DEFAULT_CONFERENCING_REDIRECT_URL, getSafeConferencingRedirectUrl } from "./get-safe-conferencing-redirect-url";
++
++describe("getSafeConferencingRedirectUrl", () => {
++  const WEBAPP_URL = "https://app.cal.com";
++
++  beforeAll(() => {
++    Object.assign(process.env, { NEXT_PUBLIC_WEBAPP_URL: WEBAPP_URL });
++  });
++
++  it("allows same-origin absolute URLs", () => {
++    expect(getSafeConferencingRedirectUrl(`${WEBAPP_URL}/apps/installed`)).toBe(
++      `${WEBAPP_URL}/apps/installed`
++    );
++  });
++
++  it("allows relative paths", () => {
++    expect(getSafeConferencingRedirectUrl("/apps/installed/conferencing")).toBe(
++      "/apps/installed/conferencing"
++    );
++  });
++
++  it("blocks external absolute URLs (CVE-2026-63768)", () => {
++    expect(getSafeConferencingRedirectUrl("https://evil.com/phishing")).toBe(
++      DEFAULT_CONFERENCING_REDIRECT_URL
++    );
++  });
++
++  it("blocks protocol-relative URLs", () => {
++    expect(getSafeConferencingRedirectUrl("//evil.com")).toBe(DEFAULT_CONFERENCING_REDIRECT_URL);
++  });
++
++  it("blocks malformed URLs", () => {
++    expect(getSafeConferencingRedirectUrl("not-a-url")).toBe(DEFAULT_CONFERENCING_REDIRECT_URL);
++  });
++
++  it("falls back to the default for empty values", () => {
++    expect(getSafeConferencingRedirectUrl(undefined)).toBe(DEFAULT_CONFERENCING_REDIRECT_URL);
++    expect(getSafeConferencingRedirectUrl("")).toBe(DEFAULT_CONFERENCING_REDIRECT_URL);
++  });
++});
+diff --git a/apps/api/v2/src/modules/conferencing/utils/get-safe-conferencing-redirect-url.ts b/apps/api/v2/src/modules/conferencing/utils/get-safe-conferencing-redirect-url.ts
+new file mode 100644
+index 000000000000..f43632eaf893
+--- /dev/null
++++ b/apps/api/v2/src/modules/conferencing/utils/get-safe-conferencing-redirect-url.ts
+@@ -0,0 +1,31 @@
++export const DEFAULT_CONFERENCING_REDIRECT_URL = "/apps/installed/conferencing";
++
++/**
++ * OAuth callback state is caller-supplied and unsigned at this endpoint, so
++ * redirect targets taken from it (onErrorReturnTo / returnTo) must never be
++ * trusted as-is (CVE-2026-63768). Only relative paths and absolute URLs on the
++ * web app origin are allowed; everything else falls back to the installed
++ * conferencing page.
++ */
++export function getSafeConferencingRedirectUrl(url: string | undefined): string {
++  if (!url) {
++    return DEFAULT_CONFERENCING_REDIRECT_URL;
++  }
++
++  // Relative paths stay on the current origin; "//host" is protocol-relative and must be rejected
++  if (url.startsWith("/") && !url.startsWith("//")) {
++    return url;
++  }
++
++  try {
++    const parsedUrl = new URL(url);
++    const webappUrl = new URL(process.env.NEXT_PUBLIC_WEBAPP_URL ?? "https://cal.com");
++    if (parsedUrl.origin === webappUrl.origin) {
++      return url;
++    }
++  } catch {
++    // fall through to the default redirect
++  }
++
++  return DEFAULT_CONFERENCING_REDIRECT_URL;
++}
+diff --git a/apps/web/app/api/availability/calendar/__tests__/route.test.ts b/apps/web/app/api/availability/calendar/__tests__/route.test.ts
+new file mode 100644
+index 000000000000..948d48e1d1e3
+--- /dev/null
++++ b/apps/web/app/api/availability/calendar/__tests__/route.test.ts
+@@ -0,0 +1,86 @@
++import { describe, expect, it, vi } from "vitest";
++
++import prismaMock from "@calcom/testing/lib/__mocks__/prismaMock";
++
++import { WEBAPP_URL } from "@calcom/lib/constants";
++
++import { assertSameOrigin } from "../assertSameOrigin";
++import { DELETE, POST } from "../route";
++
++vi.mock("@calcom/prisma", () => ({ default: prismaMock }));
++
++vi.mock("@calcom/features/auth/lib/getServerSession", () => ({
++  getServerSession: vi.fn(),
++}));
++
++vi.mock("@calcom/features/users/repositories/UserRepository", () => ({
++  UserRepository: vi.fn(),
++}));
++
++vi.mock("@calcom/features/selectedCalendar/repositories/SelectedCalendarRepository", () => ({
++  SelectedCalendarRepository: { upsert: vi.fn(), delete: vi.fn(), findMany: vi.fn() },
++}));
++
++vi.mock("@calcom/features/calendars/lib/CalendarManager", () => ({
++  getCalendarCredentials: vi.fn(),
++  getConnectedCalendars: vi.fn(),
++}));
++
++const sameOrigin = new URL(WEBAPP_URL).origin;
++const evilOrigin = "https://evil.example";
++const requestBody = JSON.stringify({ integration: "cal_google", externalId: "id", credentialId: 1 });
++
++describe("assertSameOrigin", () => {
++  it("allows requests from the web app origin", () => {
++    const req = new Request(`${WEBAPP_URL}/api/availability/calendar`, {
++      method: "POST",
++      headers: { origin: sameOrigin },
++    });
++    expect(() => assertSameOrigin(req)).not.toThrow();
++  });
++
++  it("rejects cross-origin requests with 403", () => {
++    const req = new Request(`${WEBAPP_URL}/api/availability/calendar`, {
++      method: "POST",
++      headers: { origin: evilOrigin },
++    });
++    expect(() => assertSameOrigin(req)).toThrowError(expect.objectContaining({ statusCode: 403 }));
++  });
++
++  it("rejects a null Origin (sandboxed iframe)", () => {
++    const req = new Request(`${WEBAPP_URL}/api/availability/calendar`, {
++      method: "POST",
++      headers: { origin: "null" },
++    });
++    expect(() => assertSameOrigin(req)).toThrowError(expect.objectContaining({ statusCode: 403 }));
++  });
++
++  it("allows requests without an Origin header (non-browser clients)", () => {
++    const req = new Request(`${WEBAPP_URL}/api/availability/calendar`, { method: "POST" });
++    expect(() => assertSameOrigin(req)).not.toThrow();
++  });
++});
++
++describe("POST/DELETE /api/availability/calendar (CSRF)", () => {
++  it("rejects a cross-origin POST before touching session or data", async () => {
++    const req = new Request(`${WEBAPP_URL}/api/availability/calendar`, {
++      method: "POST",
++      headers: { origin: evilOrigin, "content-type": "text/plain" },
++      body: requestBody,
++    });
++    const response = await POST(req, { params: Promise.resolve({}) });
++    expect(response.status).toBe(403);
++  });
++
++  it("rejects a cross-origin DELETE before touching session or data", async () => {
++    const req = new Request(
++      `${WEBAPP_URL}/api/availability/calendar?integration=cal_google&externalId=id`,
++      {
++        method: "DELETE",
++        headers: { origin: evilOrigin },
++      }
++    );
++    const response = await DELETE(req, { params: Promise.resolve({}) });
++    expect(response.status).toBe(403);
++  });
++});
+diff --git a/apps/web/app/api/availability/calendar/assertSameOrigin.ts b/apps/web/app/api/availability/calendar/assertSameOrigin.ts
+new file mode 100644
+index 000000000000..732c2b75d4ae
+--- /dev/null
++++ b/apps/web/app/api/availability/calendar/assertSameOrigin.ts
+@@ -0,0 +1,20 @@
++import { WEBAPP_URL } from "@calcom/lib/constants";
++import { HttpError } from "@calcom/lib/http-error";
++
++/**
++ * Production session cookies are SameSite=none (needed for embeds), so a
++ * logged-in browser will attach them to cross-site requests. `req.json()`
++ * happily parses text/plain bodies, which lets a cross-origin `fetch` with
++ * mode: "no-cors" reach these handlers without a CORS preflight. Reject
++ * cross-origin mutations (CSRF); non-browser clients send no Origin header.
++ */
++export function assertSameOrigin(req: Request): void {
++  const origin = req.headers.get("origin");
++  if (!origin) {
++    return;
++  }
++
++  if (origin !== new URL(WEBAPP_URL).origin) {
++    throw new HttpError({ statusCode: 403, message: "Cross-origin request rejected" });
++  }
++}
+diff --git a/apps/web/app/api/availability/calendar/route.ts b/apps/web/app/api/availability/calendar/route.ts
+index d76865d25bd1..829de838bff0 100644
+--- a/apps/web/app/api/availability/calendar/route.ts
++++ b/apps/web/app/api/availability/calendar/route.ts
+@@ -17,6 +17,8 @@ import prisma from "@calcom/prisma";
+ 
+ import { buildLegacyRequest } from "@lib/buildLegacyCtx";
+ 
++import { assertSameOrigin } from "./assertSameOrigin";
++
+ const selectedCalendarSelectSchema = z.object({
+   integration: z.string(),
+   externalId: z.string(),
+@@ -69,6 +71,7 @@ async function getHandler() {
+ }
+ 
+ async function postHandler(req: NextRequest) {
++  assertSameOrigin(req);
+   const user = await authMiddleware();
+ 
+   const body = await req.json();
+@@ -88,6 +91,7 @@ async function postHandler(req: NextRequest) {
+ }
+ 
+ async function deleteHandler(req: NextRequest) {
++  assertSameOrigin(req);
+   const user = await authMiddleware();
+   const searchParams = Object.fromEntries(req.nextUrl.searchParams.entries());
+ 
+diff --git a/packages/app-store/BookingPageTagManager.test.tsx b/packages/app-store/BookingPageTagManager.test.tsx
+index 1e55a0599945..2b2d70028291 100644
+--- a/packages/app-store/BookingPageTagManager.test.tsx
++++ b/packages/app-store/BookingPageTagManager.test.tsx
+@@ -1,6 +1,5 @@
+-import { render, screen, cleanup } from "@testing-library/react";
++import { cleanup, render, screen } from "@testing-library/react";
+ import { vi } from "vitest";
+-
+ import BookingPageTagManager, { handleEvent } from "./BookingPageTagManager";
+ 
+ // NOTE:  We don't intentionally mock appStoreMetadata as that also tests config.json and generated files for us for no cost. If it becomes a pain in future, we could just start mocking it.
+@@ -23,7 +22,7 @@ function setOnWindow(prop: any, value: any) {
+ afterEach(() => {
+   windowProps.forEach((prop) => {
+     // eslint-disable-next-line @typescript-eslint/ban-ts-comment
+-    //@ts-ignore
++    //@ts-expect-error
+     delete window[prop];
+   });
+   windowProps.splice(0);
+@@ -78,6 +77,68 @@ describe("BookingPageTagManager", () => {
+     expect(scripts.length).toBe(0);
+   });
+ 
++  it.each([
++    // CVE-2026-57858: attempts to break out of the enclosing JS string literal
++    "GTM-'});alert(document.cookie);//",
++    // attempts to close the <script> element and open a new one
++    "GTM-123</script><script>alert(document.cookie)</script>",
++    // escape-sequence smuggling
++    "GTM-\\u0027});alert(document.cookie);//",
++  ])("GTM App must neutralize malicious trackingId %s", (trackingId) => {
++    render(
++      <BookingPageTagManager
++        eventType={{
++          metadata: {
++            apps: {
++              gtm: {
++                enabled: true,
++                trackingId,
++              },
++            },
++          },
++          price: 0,
++          currency: "USD",
++        }}
++      />
++    );
++    const scripts = screen.getAllByTestId("cal-analytics-app-gtm");
++    const trackingScript = scripts[0];
++    expect(trackingScript.innerHTML).not.toContain("</script>");
++    expect(trackingScript.innerHTML).not.toContain("<script>");
++    // the full escape sequence chain must be present in the rendered output
++    expect(trackingScript.innerHTML).toContain(
++      trackingId
++        .replace(/\\/g, "\\\\")
++        .replace(/</g, "\\u003C")
++        .replace(/>/g, "\\u003E")
++        .replace(/"/g, '\\"')
++        .replace(/'/g, "\\'")
++    );
++  });
++
++  it("GTM App trackingId containing $-patterns must be interpolated literally (replace() replacement patterns must not be expanded)", () => {
++    render(
++      <BookingPageTagManager
++        eventType={{
++          metadata: {
++            apps: {
++              gtm: {
++                enabled: true,
++                trackingId: "GTM-$&-123",
++              },
++            },
++          },
++          price: 0,
++          currency: "USD",
++        }}
++      />
++    );
++    const scripts = screen.getAllByTestId("cal-analytics-app-gtm");
++    const trackingScript = scripts[0];
++    // textContent because jsdom serializes `&` as `&amp;` in innerHTML
++    expect(trackingScript.textContent).toContain("GTM-$&-123");
++  });
++
+   it("should not add scripts for an app that doesnt have tag defined(i.e. non-analytics app)", () => {
+     render(
+       <BookingPageTagManager
+diff --git a/packages/app-store/BookingPageTagManager.tsx b/packages/app-store/BookingPageTagManager.tsx
+index 1b34ec8c10e8..bebf4df68772 100644
+--- a/packages/app-store/BookingPageTagManager.tsx
++++ b/packages/app-store/BookingPageTagManager.tsx
+@@ -1,15 +1,27 @@
+-import Script from "next/script";
+-
+ import { getEventTypeAppData } from "@calcom/app-store/_utils/getEventTypeAppData";
+ import { appStoreMetadata } from "@calcom/app-store/bookerAppsMetaData";
+ import type { Tag } from "@calcom/app-store/types";
+ import { sdkActionManager } from "@calcom/lib/sdk-event";
+ import type { AppMeta } from "@calcom/types/App";
+-
++import Script from "next/script";
+ import type { appDataSchemas } from "./apps.schemas.generated";
+ 
+ const PushEventPrefix = "cal_analytics_app_";
+ 
++// App config values (e.g. analytics tracking IDs) are user supplied by event owners and end up
++// interpolated inside JS string literals of inline scripts rendered via dangerouslySetInnerHTML.
++// Escape them so they can neither close the surrounding <script> element (HTML parser sees
++// \u003C, JS still decodes it to "<") nor break out of the enclosing string literal.
++const escapeInterpolatedValue = (value: string) =>
++  value
++    .replace(/\\/g, "\\\\")
++    .replace(/</g, "\\u003C")
++    .replace(/>/g, "\\u003E")
++    .replace(/"/g, '\\"')
++    .replace(/'/g, "\\'")
++    .replace(/\r/g, "\\r")
++    .replace(/\n/g, "\\n");
++
+ // AnalyticApp has appData.tag always set
+ type AnalyticApp = Omit<AppMeta, "appData"> & {
+   appData: Omit<NonNullable<AppMeta["appData"]>, "tag"> & {
+@@ -112,9 +124,10 @@ export default function BookingPageTagManager({
+             const variableName = matches[1];
+             if (appDataRecord[variableName]) {
+               // Replace if value is available. It can possible not be a template variable that just matches the regex.
++              // Function replacer so `$`-patterns in the value are not interpreted by replace()
+               val = val.replace(
+                 new RegExp(`{${variableName}}`, "g"),
+-                String(appDataRecord[variableName])
++                () => escapeInterpolatedValue(String(appDataRecord[variableName]))
+               ) as NonNullable<T>;
+             }
+           }
+diff --git a/packages/app-store/_utils/oauth/decodeOAuthState.test.ts b/packages/app-store/_utils/oauth/decodeOAuthState.test.ts
+new file mode 100644
+index 000000000000..eb886b848aa0
+--- /dev/null
++++ b/packages/app-store/_utils/oauth/decodeOAuthState.test.ts
+@@ -0,0 +1,71 @@
++import { createHmac } from "node:crypto";
++import process from "node:process";
++import type { NextApiRequest } from "next";
++import { afterAll, beforeAll, describe, expect, it } from "vitest";
++
++import type { IntegrationOAuthCallbackState } from "../../types";
++import { decodeOAuthState } from "./decodeOAuthState";
++import { signOAuthState } from "./encodeOAuthState";
++
++const USER_ID = 1;
++const OTHER_USER_ID = 2;
++
++const mockReq = (state: unknown, userId = USER_ID) =>
++  ({
++    query: typeof state === "string" ? { state } : {},
++    session: userId ? { user: { id: userId } } : undefined,
++  }) as unknown as NextApiRequest;
++
++describe("decodeOAuthState", () => {
++  beforeAll(() => {
++    process.env.NEXTAUTH_SECRET = "test-secret-for-oauth-state";
++  });
++
++  afterAll(() => {
++    delete process.env.NEXTAUTH_SECRET;
++  });
++
++  it("returns the state when it is signed for the current user", () => {
++    const state: IntegrationOAuthCallbackState = { fromApp: false, returnTo: "https://app.cal.com/apps" };
++    const decoded = decodeOAuthState(mockReq(signOAuthState(state, USER_ID)));
++    expect(decoded).toEqual(expect.objectContaining(state));
++  });
++
++  it("rejects an unsigned state (CVE-2026-9303)", () => {
++    const decoded = decodeOAuthState(mockReq(JSON.stringify({ teamId: 1 })));
++    expect(decoded).toBeUndefined();
++  });
++
++  it("rejects an unsigned state for a previously exempt app (CVE-2026-9303)", () => {
++    const previouslyExemptStates = [
++      JSON.stringify({ teamId: 1 }), // dub
++      JSON.stringify({ fromApp: false }), // basecamp3, webex, tandem, stripe
++    ];
++    for (const state of previouslyExemptStates) {
++      expect(decodeOAuthState(mockReq(state))).toBeUndefined();
++    }
++  });
++
++  it("rejects a state signed for another user", () => {
++    const state: IntegrationOAuthCallbackState = { fromApp: false };
++    const signedForOther = signOAuthState(state, OTHER_USER_ID);
++    expect(decodeOAuthState(mockReq(signedForOther, USER_ID))).toBeUndefined();
++  });
++
++  it("rejects a tampered nonceHash", () => {
++    const state: IntegrationOAuthCallbackState = { fromApp: false };
++    const signed = JSON.parse(signOAuthState(state, USER_ID)) as IntegrationOAuthCallbackState;
++    signed.nonceHash = createHmac("sha256", process.env.NEXTAUTH_SECRET as string)
++      .update(`${signed.nonce}:${OTHER_USER_ID}`)
++      .digest("hex");
++    expect(decodeOAuthState(mockReq(JSON.stringify(signed)))).toBeUndefined();
++  });
++
++  it("rejects malformed JSON state instead of throwing", () => {
++    expect(decodeOAuthState(mockReq("not-json"))).toBeUndefined();
++  });
++
++  it("rejects when no state is present", () => {
++    expect(decodeOAuthState(mockReq(undefined))).toBeUndefined();
++  });
++});
+diff --git a/packages/app-store/_utils/oauth/decodeOAuthState.ts b/packages/app-store/_utils/oauth/decodeOAuthState.ts
+index b8249fc0011e..d3907fd28985 100644
+--- a/packages/app-store/_utils/oauth/decodeOAuthState.ts
++++ b/packages/app-store/_utils/oauth/decodeOAuthState.ts
+@@ -3,16 +3,20 @@ import process from "node:process";
+ import type { NextApiRequest } from "next";
+ import type { IntegrationOAuthCallbackState } from "../../types";
+ 
+-const NONCE_EXEMPT_APPS = new Set(["stripe", "basecamp3", "dub", "webex", "tandem"]);
+-
+-export function decodeOAuthState(req: NextApiRequest, appSlug?: string) {
++/**
++ * Decodes an OAuth callback state. The state must carry a nonce + HMAC nonceHash
++ * bound to the current session user (see signOAuthState) - unsigned or tampered
++ * states are rejected for every app, no exemptions.
++ */
++export function decodeOAuthState(req: NextApiRequest) {
+   if (typeof req.query.state !== "string") {
+     return undefined;
+   }
+-  const state: IntegrationOAuthCallbackState = JSON.parse(req.query.state);
+-
+-  if (appSlug && NONCE_EXEMPT_APPS.has(appSlug)) {
+-    return state;
++  let state: IntegrationOAuthCallbackState;
++  try {
++    state = JSON.parse(req.query.state);
++  } catch {
++    return undefined;
+   }
+ 
+   if (!state.nonce || !state.nonceHash) {
+diff --git a/packages/app-store/_utils/oauth/encodeOAuthState.ts b/packages/app-store/_utils/oauth/encodeOAuthState.ts
+index 5721eeb45feb..af3516893151 100644
+--- a/packages/app-store/_utils/oauth/encodeOAuthState.ts
++++ b/packages/app-store/_utils/oauth/encodeOAuthState.ts
+@@ -3,19 +3,28 @@ import process from "node:process";
+ import type { NextApiRequest } from "next";
+ import type { IntegrationOAuthCallbackState } from "../../types";
+ 
++/**
++ * Signs an OAuth callback state with an HMAC nonce bound to the user session so
++ * that decodeOAuthState can verify the state was created by us for this user.
++ */
++export function signOAuthState(state: IntegrationOAuthCallbackState, userId?: number): string {
++  const signedState = { ...state };
++
++  if (userId && process.env.NEXTAUTH_SECRET) {
++    signedState.nonce = randomUUID();
++    signedState.nonceHash = createHmac("sha256", process.env.NEXTAUTH_SECRET)
++      .update(`${signedState.nonce}:${userId}`)
++      .digest("hex");
++  }
++
++  return JSON.stringify(signedState);
++}
++
+ export function encodeOAuthState(req: NextApiRequest) {
+   if (typeof req.query.state !== "string") {
+     return undefined;
+   }
+   const state: IntegrationOAuthCallbackState = JSON.parse(req.query.state);
+ 
+-  const userId = req.session?.user?.id;
+-  if (userId && process.env.NEXTAUTH_SECRET) {
+-    state.nonce = randomUUID();
+-    state.nonceHash = createHmac("sha256", process.env.NEXTAUTH_SECRET)
+-      .update(`${state.nonce}:${userId}`)
+-      .digest("hex");
+-  }
+-
+-  return JSON.stringify(state);
++  return signOAuthState(state, req.session?.user?.id);
+ }
+diff --git a/packages/app-store/basecamp3/api/add.ts b/packages/app-store/basecamp3/api/add.ts
+index 38c138a9bc7e..48f84533877c 100644
+--- a/packages/app-store/basecamp3/api/add.ts
++++ b/packages/app-store/basecamp3/api/add.ts
+@@ -6,6 +6,7 @@ import { defaultHandler } from "@calcom/lib/server/defaultHandler";
+ import { defaultResponder } from "@calcom/lib/server/defaultResponder";
+ import prisma from "@calcom/prisma";
+ 
++import { signOAuthState } from "../../_utils/oauth/encodeOAuthState";
+ import { getBasecampKeys } from "../lib/getBasecampKeys";
+ 
+ async function handler(req: NextApiRequest) {
+@@ -23,6 +24,7 @@ async function handler(req: NextApiRequest) {
+   const params = {
+     type: "web_server",
+     client_id,
++    state: signOAuthState({ fromApp: false }, req.session?.user?.id),
+   };
+   const query = stringify(params);
+   const url = `https://launchpad.37signals.com/authorization/new?${query}&redirect_uri=${WEBAPP_URL}/api/integrations/basecamp3/callback`;
+diff --git a/packages/app-store/basecamp3/api/callback.ts b/packages/app-store/basecamp3/api/callback.ts
+index 44265b03ffb0..5f88d63b86be 100644
+--- a/packages/app-store/basecamp3/api/callback.ts
++++ b/packages/app-store/basecamp3/api/callback.ts
+@@ -10,6 +10,10 @@ import appConfig from "../config.json";
+ 
+ export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+   const { code } = req.query;
++  const state = decodeOAuthState(req);
++  if (!state) {
++    return res.status(401).json({ message: "Invalid OAuth state" });
++  }
+   const { client_id, client_secret, user_agent } = await getAppKeysFromSlug("basecamp3");
+ 
+   const redirectUri = `${WEBAPP_URL}/api/integrations/basecamp3/callback`;
+@@ -87,7 +91,5 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
+     },
+   });
+ 
+-  const state = decodeOAuthState(req, "basecamp3");
+-
+   res.redirect(getInstalledAppPath({ variant: appConfig.variant, slug: appConfig.slug }));
+ }
+diff --git a/packages/app-store/dub/api/add.ts b/packages/app-store/dub/api/add.ts
+index 4faf4f8ee8f1..3c84ab363a68 100644
+--- a/packages/app-store/dub/api/add.ts
++++ b/packages/app-store/dub/api/add.ts
+@@ -4,6 +4,7 @@ import { HttpError } from "@calcom/lib/http-error";
+ import { defaultHandler } from "@calcom/lib/server/defaultHandler";
+ import { defaultResponder } from "@calcom/lib/server/defaultResponder";
+ 
++import { signOAuthState } from "../../_utils/oauth/encodeOAuthState";
+ import getParsedAppKeysFromSlug from "../../_utils/getParsedAppKeysFromSlug";
+ import { dubAppKeysSchema, scopeString } from "../lib/utils";
+ 
+@@ -29,7 +30,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
+   url.searchParams.append("response_type", "code");
+   url.searchParams.append("scope", scopeString);
+   if (typeof teamId === "string" && !Number.isNaN(Number(teamId))) {
+-    url.searchParams.append("state", JSON.stringify({ teamId: Number(teamId) }));
++    url.searchParams.append("state", signOAuthState({ teamId: Number(teamId) }, req.session?.user?.id));
++  } else {
++    url.searchParams.append("state", signOAuthState({ fromApp: false }, req.session?.user?.id));
+   }
+   const oauthUrl = url.toString();
+ 
+diff --git a/packages/app-store/dub/api/callback.ts b/packages/app-store/dub/api/callback.ts
+index c4830cb7cb02..baa8f44be243 100644
+--- a/packages/app-store/dub/api/callback.ts
++++ b/packages/app-store/dub/api/callback.ts
+@@ -13,7 +13,10 @@ import { dubAppKeysSchema } from "../lib/utils";
+ export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+   const { code } = req.query;
+ 
+-  const state = decodeOAuthState(req, "dub");
++  const state = decodeOAuthState(req);
++  if (!state) {
++    return res.status(401).json({ message: "Invalid OAuth state" });
++  }
+ 
+   if (typeof code !== "string") {
+     if (state?.onErrorReturnTo || state?.returnTo) {
+diff --git a/packages/app-store/stripepayment/api/add.ts b/packages/app-store/stripepayment/api/add.ts
+index 6888ab56411e..e95d0b795c57 100644
+--- a/packages/app-store/stripepayment/api/add.ts
++++ b/packages/app-store/stripepayment/api/add.ts
+@@ -6,6 +6,8 @@ import { z } from "zod";
+ import { WEBAPP_URL } from "@calcom/lib/constants";
+ import prisma from "@calcom/prisma";
+ 
++import type { IntegrationOAuthCallbackState } from "../../types";
++import { signOAuthState } from "../../_utils/oauth/encodeOAuthState";
+ import { getStripeAppKeys } from "../lib/getStripeAppKeys";
+ 
+ export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+@@ -23,6 +25,15 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
+       },
+     });
+ 
++    let callbackState: IntegrationOAuthCallbackState = { fromApp: false };
++    if (typeof req.query.state === "string") {
++      try {
++        callbackState = { ...callbackState, ...JSON.parse(req.query.state) };
++      } catch {
++        // keep default state
++      }
++    }
++
+     const redirect_uri = encodeURI(`${WEBAPP_URL}/api/integrations/stripepayment/callback`);
+     const stripeConnectParams: Stripe.OAuthAuthorizeUrlParams = {
+       client_id,
+@@ -35,7 +46,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
+         country: process.env.NEXT_PUBLIC_IS_E2E ? "US" : undefined,
+       },
+       redirect_uri,
+-      state: typeof req.query.state === "string" ? req.query.state : undefined,
++      state: signOAuthState(callbackState, req.session?.user?.id),
+     };
+     /** stringify is being dumb here */
+     const params = z.record(z.any()).parse(stripeConnectParams);
+diff --git a/packages/app-store/stripepayment/api/callback.ts b/packages/app-store/stripepayment/api/callback.ts
+index 23e4e767246e..bd1a29163978 100644
+--- a/packages/app-store/stripepayment/api/callback.ts
++++ b/packages/app-store/stripepayment/api/callback.ts
+@@ -10,7 +10,10 @@ import stripe from "../lib/server";
+ 
+ export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+   const { code, error, error_description } = req.query;
+-  const state = decodeOAuthState(req, "stripe");
++  const state = decodeOAuthState(req);
++  if (!state) {
++    return res.status(401).json({ message: "Invalid OAuth state" });
++  }
+ 
+   if (error) {
+     if (error === "access_denied") {
+diff --git a/packages/app-store/tandemvideo/api/add.ts b/packages/app-store/tandemvideo/api/add.ts
+index 9c5c0c690193..260e6f137cf1 100644
+--- a/packages/app-store/tandemvideo/api/add.ts
++++ b/packages/app-store/tandemvideo/api/add.ts
+@@ -4,6 +4,7 @@ import { stringify } from "node:querystring";
+ import { WEBAPP_URL } from "@calcom/lib/constants";
+ import prisma from "@calcom/prisma";
+ 
++import { signOAuthState } from "../../_utils/oauth/encodeOAuthState";
+ import getAppKeysFromSlug from "../../_utils/getAppKeysFromSlug";
+ 
+ export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+@@ -31,6 +32,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
+     const params = {
+       client_id: clientId,
+       redirect_uri,
++      state: signOAuthState({ fromApp: false }, req.session?.user?.id),
+     };
+     const query = stringify(params);
+     const url = `${baseUrl}/oauth/approval?${query}`;
+diff --git a/packages/app-store/tandemvideo/api/callback.ts b/packages/app-store/tandemvideo/api/callback.ts
+index 128eb1d78784..b841c5e6b906 100644
+--- a/packages/app-store/tandemvideo/api/callback.ts
++++ b/packages/app-store/tandemvideo/api/callback.ts
+@@ -15,7 +15,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
+   }
+ 
+   const code = req.query.code as string;
+-  const state = decodeOAuthState(req, "tandem");
++  const state = decodeOAuthState(req);
++  if (!state) {
++    return res.status(401).json({ message: "Invalid OAuth state" });
++  }
+ 
+   let clientId = "";
+   let clientSecret = "";
+diff --git a/packages/app-store/webex/api/add.ts b/packages/app-store/webex/api/add.ts
+index 58f0f158fe71..9f541bece348 100644
+--- a/packages/app-store/webex/api/add.ts
++++ b/packages/app-store/webex/api/add.ts
+@@ -6,6 +6,7 @@ import { defaultHandler } from "@calcom/lib/server/defaultHandler";
+ import { defaultResponder } from "@calcom/lib/server/defaultResponder";
+ import prisma from "@calcom/prisma";
+ 
++import { signOAuthState } from "../../_utils/oauth/encodeOAuthState";
+ import config from "../config.json";
+ import { getWebexAppKeys } from "../lib/getWebexAppKeys";
+ 
+@@ -28,7 +29,7 @@ async function handler(req: NextApiRequest) {
+     client_id,
+     redirect_uri: `${WEBAPP_URL_FOR_OAUTH}/api/integrations/${config.slug}/callback`,
+     scope: "spark:kms meeting:schedules_read meeting:schedules_write", //should be "A space-separated list of scopes being requested by your integration"
+-    state: "",
++    state: signOAuthState({ fromApp: false }, req.session?.user?.id),
+   };
+   const query = stringify(params).replaceAll("+", "%20");
+   const url = `https://webexapis.com/v1/authorize?${query}`;
+diff --git a/packages/app-store/webex/api/callback.ts b/packages/app-store/webex/api/callback.ts
+index 8b2840348d61..e475c2b80957 100644
+--- a/packages/app-store/webex/api/callback.ts
++++ b/packages/app-store/webex/api/callback.ts
+@@ -13,7 +13,10 @@ import { getWebexAppKeys } from "../lib/getWebexAppKeys";
+ export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+   const { code } = req.query;
+   const { client_id, client_secret } = await getWebexAppKeys();
+-  const state = decodeOAuthState(req, "webex");
++  const state = decodeOAuthState(req);
++  if (!state) {
++    return res.status(401).json({ message: "Invalid OAuth state" });
++  }
+ 
+   /** @link https://developer.webex.com/docs/integrations#getting-an-access-token **/
+ 
+diff --git a/packages/trpc/server/routers/viewer/credentials/assertTeamAdmin.test.ts b/packages/trpc/server/routers/viewer/credentials/assertTeamAdmin.test.ts
+new file mode 100644
+index 000000000000..4a18530647d3
+--- /dev/null
++++ b/packages/trpc/server/routers/viewer/credentials/assertTeamAdmin.test.ts
+@@ -0,0 +1,41 @@
++import { prisma } from "@calcom/prisma/__mocks__/prisma";
++
++import { describe, expect, it, vi } from "vitest";
++
++import { MembershipRole } from "@calcom/prisma/enums";
++
++import { assertTeamAdminPermission } from "./assertTeamAdmin";
++
++vi.mock("@calcom/prisma", () => ({
++  prisma,
++}));
++
++describe("assertTeamAdminPermission", () => {
++  it("allows an accepted team admin (CVE-2026-109143)", async () => {
++    prisma.membership.findFirst.mockResolvedValue({ id: 100 });
++    await expect(assertTeamAdminPermission({ userId: 1, teamId: 5 })).resolves.toBeUndefined();
++    expect(prisma.membership.findFirst).toHaveBeenCalledWith(
++      expect.objectContaining({
++        where: {
++          teamId: 5,
++          userId: 1,
++          accepted: true,
++          role: { in: [MembershipRole.ADMIN, MembershipRole.OWNER] },
++        },
++      })
++    );
++  });
++
++  it("rejects a user without accepted ADMIN/OWNER membership in the team (CVE-2026-109143)", async () => {
++    prisma.membership.findFirst.mockResolvedValue(null);
++    await expect(assertTeamAdminPermission({ userId: 1, teamId: 5 })).rejects.toMatchObject({
++      code: "FORBIDDEN",
++    });
++  });
++
++  it("skips the check when no teamId is provided (personal credentials)", async () => {
++    prisma.membership.findFirst.mockClear();
++    await expect(assertTeamAdminPermission({ userId: 1 })).resolves.toBeUndefined();
++    expect(prisma.membership.findFirst).not.toHaveBeenCalled();
++  });
++});
+diff --git a/packages/trpc/server/routers/viewer/credentials/assertTeamAdmin.ts b/packages/trpc/server/routers/viewer/credentials/assertTeamAdmin.ts
+new file mode 100644
+index 000000000000..dce15d8076da
+--- /dev/null
++++ b/packages/trpc/server/routers/viewer/credentials/assertTeamAdmin.ts
+@@ -0,0 +1,31 @@
++import { prisma } from "@calcom/prisma";
++import { MembershipRole } from "@calcom/prisma/enums";
++import { TRPCError } from "@trpc/server";
++
++/**
++ * teamId comes from client input - only accepted team ADMIN/OWNER members may
++ * act on team resources (CVE-2026-109143)
++ */
++export async function assertTeamAdminPermission({
++  userId,
++  teamId,
++}: {
++  userId: number;
++  teamId?: number;
++}): Promise<void> {
++  if (!teamId) return;
++
++  const membership = await prisma.membership.findFirst({
++    where: {
++      teamId,
++      userId,
++      accepted: true,
++      role: { in: [MembershipRole.ADMIN, MembershipRole.OWNER] },
++    },
++    select: { id: true },
++  });
++
++  if (!membership) {
++    throw new TRPCError({ code: "FORBIDDEN", message: "You must be an admin of this team" });
++  }
++}
+diff --git a/packages/trpc/server/routers/viewer/credentials/deleteCredential.handler.ts b/packages/trpc/server/routers/viewer/credentials/deleteCredential.handler.ts
+index 3ef0e81793fb..5764607ec773 100644
+--- a/packages/trpc/server/routers/viewer/credentials/deleteCredential.handler.ts
++++ b/packages/trpc/server/routers/viewer/credentials/deleteCredential.handler.ts
+@@ -1,6 +1,7 @@
+ import handleDeleteCredential from "@calcom/features/credentials/handleDeleteCredential";
+ import type { TrpcSessionUser } from "@calcom/trpc/server/types";
+ 
++import { assertTeamAdminPermission } from "./assertTeamAdmin";
+ import type { TDeleteCredentialInputSchema } from "./deleteCredential.schema";
+ 
+ type DeleteCredentialOptions = {
+@@ -14,5 +15,7 @@ export const deleteCredentialHandler = async ({ ctx, input }: DeleteCredentialOp
+   const { user } = ctx;
+   const { id, teamId } = input;
+ 
++  await assertTeamAdminPermission({ userId: user.id, teamId });
++
+   await handleDeleteCredential({ userId: user.id, userMetadata: user.metadata, credentialId: id, teamId });
+ };

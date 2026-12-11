@@ -1,0 +1,25 @@
+#!/bin/sh
+# Applies open upstream security PRs (diffs verbatim, from `gh pr diff`) to the calcom/cal.diy checkout in the current
+# directory, then lets yarn settle the lockfile. Checked on ae027bb. PR heads:
+#   #30675 0002b0be  cross-spawn (lockfile only)      #30467 50df22f8  20 pinned resolutions, axios
+#   #30471 74480bb5  5 web dependencies               #30473 648141f1  build/test/API dependencies
+#   #30627 38308942  BookingPageTagManager XSS        #30628 7dfb4543  OAuth state CSRF, credential authz, redirect,
+#                                                                      availability CSRF (includes #30627 verbatim)
+# Where they overlap: #30473 bumps lines next to #30467's in two package.json files, so it applies with no context
+# (-C0); #30628's BookingPageTagManager files are #30627's, so they are skipped; yarn.lock hunks that clash with an
+# earlier PR's are dropped and `yarn install --mode=update-lockfile` (what each PR ran) re-resolves the rest.
+# Ours, not upstream's: websocket-driver pinned 0.7.5 -> 0.8.3 (latest on npm; CRITICAL CVE-2026-140004 and others).
+set -e
+p=$(dirname "$0")
+git apply --exclude=yarn.lock "$p/30675.diff" "$p/30467.diff" "$p/30471.diff"
+git apply -C0 --exclude=yarn.lock "$p/30473.diff"
+git apply --exclude=yarn.lock "$p/30627.diff"
+git apply --exclude=yarn.lock --exclude='packages/app-store/BookingPageTagManager*' "$p/30628.diff"
+grep -q '"websocket-driver": "0.7.5"' package.json
+sed -i 's/"websocket-driver": "0.7.5"/"websocket-driver": "0.8.3"/' package.json
+for n in 30675 30467 30471 30473 30628; do
+  git apply --reject --include=yarn.lock "$p/$n.diff" 2>/dev/null || true   # hunks clashing with an earlier PR: dropped
+  echo "#$n yarn.lock hunks dropped: $(grep -c '^@@' yarn.lock.rej 2>/dev/null || echo 0)"; rm -f yarn.lock.rej
+done
+node .yarn/releases/yarn-*.cjs install --mode=update-lockfile >/dev/null
+git diff --stat

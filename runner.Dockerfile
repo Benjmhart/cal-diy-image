@@ -18,7 +18,9 @@ RUN set -e; o=/out; s=apps/web/.next/standalone; \
 
 FROM node:22-slim AS runner
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends netcat-openbsd wget openssl \
-  ca-certificates && rm -rf /var/lib/apt/lists/*
+  ca-certificates && rm -rf /var/lib/apt/lists/* && \
+  rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /usr/local/bin/npm /usr/local/bin/npx \
+    /usr/local/bin/corepack
 WORKDIR /calcom
 COPY --from=assemble --chown=node:node /out ./
 COPY --from=assemble /prisma-cli /opt/prisma-cli

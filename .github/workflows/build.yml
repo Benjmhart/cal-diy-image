@@ -35,6 +35,9 @@ jobs:
           sed '/^FROM node:22 AS builder-two$/,$d' Dockerfile > Dockerfile.min
           cat ../runner.Dockerfile >> Dockerfile.min
           cp ../start.sh start.sh
+      - name: Upstream security PRs (patches/)
+        working-directory: src
+        run: sh ../patches/apply.sh
       - name: Free disk
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
       - name: Start database
@@ -60,34 +63,9 @@ jobs:
             NEXT_PUBLIC_LICENSE_CONSENT=agree
             CALCOM_TELEMETRY_DISABLED=1
             DATABASE_URL=postgresql://${{ env.PGUSER }}:${{ env.PGPASS }}@database:5432/${{ env.PGDB }}
-      - name: Boot test (login page, migrations, app-store seed, static asset)
+      - name: Boot test (login page, migrations, app-store seed, static asset, a booking)
         working-directory: src
-        run: |
-          docker run -d --name cal --network stack -p 3000:3000 \
-            -e DATABASE_HOST=database:5432 \
-            -e DATABASE_URL=postgresql://$PGUSER:$PGPASS@database/$PGDB \
-            -e DATABASE_DIRECT_URL=postgresql://$PGUSER:$PGPASS@database/$PGDB \
-            -e NEXTAUTH_SECRET=$(openssl rand -hex 32) -e CALENDSO_ENCRYPTION_KEY=$(openssl rand -hex 16) \
-            "$IMAGE:$SHA"
-          up=
-          for i in $(seq 1 90); do
-            code=$(curl -o /dev/null -s -w '%{http_code}' http://localhost:3000/auth/login || true)
-            if [ "$code" = 200 ] || [ "$code" = 307 ]; then up=1; echo "up after $((i*5)) s"; break; fi
-            sleep 5
-          done
-          docker logs cal 2>&1 | tail -40
-          [ -n "$up" ]
-          q() { docker exec database psql -U "$PGUSER" -d "$PGDB" -tAc "$1"; }
-          m=$(q 'select count(*) from _prisma_migrations where finished_at is not null')
-          pending=$(q 'select count(*) from _prisma_migrations where finished_at is null')
-          dirs=$(docker run --rm --entrypoint sh "$IMAGE:$SHA" -c 'ls -d /calcom/prisma/migrations/*/ | wc -l')
-          apps=$(q 'select count(*) from "App"')
-          echo "migrations applied: $m of $dirs (unfinished: $pending); app-store rows: $apps"
-          [ "$m" = "$dirs" ] && [ "$pending" = 0 ] && [ "$apps" -gt 0 ]
-          asset=$(curl -sL http://localhost:3000/auth/login | grep -o '/_next/static/[^"]*\.js' | head -1)
-          code=$(curl -o /dev/null -s -w '%{http_code}' "http://localhost:3000$asset")
-          echo "static asset $asset: $code"
-          [ -n "$asset" ] && [ "$code" = 200 ]
+        run: ../boot-test.sh "$IMAGE:$SHA"
       - name: Size on disk
         run: docker image ls "$IMAGE"
       - name: Trivy (report only)
@@ -98,6 +76,15 @@ jobs:
           echo "=== Trivy totals (HIGH/CRITICAL, fixed upstream) ==="
           jq -r '.Results[] | select(.Vulnerabilities) | [.Class, .Target, (.Vulnerabilities|map(select(.Severity=="CRITICAL"))|length), (.Vulnerabilities|map(select(.Severity=="HIGH"))|length)] | "\(.[0]) \(.[1]): CRITICAL \(.[2]), HIGH \(.[3])"' trivy.json
           jq -r '[.Results[].Vulnerabilities // [] | .[]] | "TOTAL: CRITICAL \(map(select(.Severity=="CRITICAL"))|length), HIGH \(map(select(.Severity=="HIGH"))|length)"' trivy.json
+      - name: No CRITICAL with a fix
+        run: |
+          jq -r '.Results[] | .Target as $t | .Vulnerabilities // [] | .[] | select(.Severity=="CRITICAL") | "CRITICAL \(.PkgName) \(.InstalledVersion) \(.VulnerabilityID) fixed in \(.FixedVersion) (\($t) \(.PkgPath // ""))"' trivy.json | tee criticals.txt
+          [ ! -s criticals.txt ]
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trivy
+          path: trivy.json
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -105,7 +92,11 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Push
         run: |
+          build="$IMAGE:$SHA-${GITHUB_SHA::7}"   # upstream commit + this repo's commit (patches)
+          docker tag "$IMAGE:$SHA" "$build"
           docker tag "$IMAGE:$SHA" "$IMAGE:latest"
           docker push "$IMAGE:$SHA"
+          docker push "$build"
           docker push "$IMAGE:latest"
+          echo "digest: $(docker inspect --format '{{index .RepoDigests 0}}' "$build")"
           echo "compressed: $(docker manifest inspect "$IMAGE:$SHA" | jq '[.layers[].size] | add') bytes"
