@@ -1,0 +1,85 @@
+diff --git a/packages/app-store/_utils/oauth/encodeOAuthState.ts b/packages/app-store/_utils/oauth/encodeOAuthState.ts
+--- a/packages/app-store/_utils/oauth/encodeOAuthState.ts
++++ b/packages/app-store/_utils/oauth/encodeOAuthState.ts
+@@ -7,7 +7,7 @@
+  * Signs an OAuth callback state with an HMAC nonce bound to the user session so
+  * that decodeOAuthState can verify the state was created by us for this user.
+  */
+-export function signOAuthState(state: IntegrationOAuthCallbackState, userId?: number): string {
++export function signOAuthState(state: Partial<IntegrationOAuthCallbackState>, userId?: number): string {
+   const signedState = { ...state };
+ 
+   if (userId && process.env.NEXTAUTH_SECRET) {
+diff --git a/packages/app-store/stripepayment/api/add.ts b/packages/app-store/stripepayment/api/add.ts
+--- a/packages/app-store/stripepayment/api/add.ts
++++ b/packages/app-store/stripepayment/api/add.ts
+@@ -25,7 +25,7 @@
+       },
+     });
+ 
+-    let callbackState: IntegrationOAuthCallbackState = { fromApp: false };
++    let callbackState: Partial<IntegrationOAuthCallbackState> = { fromApp: false };
+     if (typeof req.query.state === "string") {
+       try {
+         callbackState = { ...callbackState, ...JSON.parse(req.query.state) };
+diff --git a/apps/web/app/api/availability/calendar/__tests__/route.test.ts b/apps/web/app/api/availability/calendar/__tests__/route.test.ts
+--- a/apps/web/app/api/availability/calendar/__tests__/route.test.ts
++++ b/apps/web/app/api/availability/calendar/__tests__/route.test.ts
+@@ -1,3 +1,4 @@
++import { NextRequest } from "next/server";
+ import { describe, expect, it, vi } from "vitest";
+ 
+ import prismaMock from "@calcom/testing/lib/__mocks__/prismaMock";
+@@ -32,7 +33,7 @@
+ 
+ describe("assertSameOrigin", () => {
+   it("allows requests from the web app origin", () => {
+-    const req = new Request(`${WEBAPP_URL}/api/availability/calendar`, {
++    const req = new NextRequest(`${WEBAPP_URL}/api/availability/calendar`, {
+       method: "POST",
+       headers: { origin: sameOrigin },
+     });
+@@ -40,7 +41,7 @@
+   });
+ 
+   it("rejects cross-origin requests with 403", () => {
+-    const req = new Request(`${WEBAPP_URL}/api/availability/calendar`, {
++    const req = new NextRequest(`${WEBAPP_URL}/api/availability/calendar`, {
+       method: "POST",
+       headers: { origin: evilOrigin },
+     });
+@@ -48,7 +49,7 @@
+   });
+ 
+   it("rejects a null Origin (sandboxed iframe)", () => {
+-    const req = new Request(`${WEBAPP_URL}/api/availability/calendar`, {
++    const req = new NextRequest(`${WEBAPP_URL}/api/availability/calendar`, {
+       method: "POST",
+       headers: { origin: "null" },
+     });
+@@ -56,14 +57,14 @@
+   });
+ 
+   it("allows requests without an Origin header (non-browser clients)", () => {
+-    const req = new Request(`${WEBAPP_URL}/api/availability/calendar`, { method: "POST" });
++    const req = new NextRequest(`${WEBAPP_URL}/api/availability/calendar`, { method: "POST" });
+     expect(() => assertSameOrigin(req)).not.toThrow();
+   });
+ });
+ 
+ describe("POST/DELETE /api/availability/calendar (CSRF)", () => {
+   it("rejects a cross-origin POST before touching session or data", async () => {
+-    const req = new Request(`${WEBAPP_URL}/api/availability/calendar`, {
++    const req = new NextRequest(`${WEBAPP_URL}/api/availability/calendar`, {
+       method: "POST",
+       headers: { origin: evilOrigin, "content-type": "text/plain" },
+       body: requestBody,
+@@ -73,7 +74,7 @@
+   });
+ 
+   it("rejects a cross-origin DELETE before touching session or data", async () => {
+-    const req = new Request(
++    const req = new NextRequest(
+       `${WEBAPP_URL}/api/availability/calendar?integration=cal_google&externalId=id`,
+       {
+         method: "DELETE",

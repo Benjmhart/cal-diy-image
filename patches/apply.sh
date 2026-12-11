@@ -8,6 +8,11 @@
 # Where they overlap: #30473 bumps lines next to #30467's in two package.json files, so it applies with no context
 # (-C0); #30628's BookingPageTagManager files are #30627's, so they are skipped; yarn.lock hunks that clash with an
 # earlier PR's are dropped and `yarn install --mode=update-lockfile` (what each PR ran) re-resolves the rest.
+# Ours, not upstream's: #30628's new signOAuthState({ fromApp: false }) calls fail the build's type check on ae027bb
+# (IntegrationOAuthCallbackState requires onErrorReturnTo since upstream #28083; the PR's own type-check CI was
+# skipped), so signOAuthState and stripe add.ts take a Partial, and its route test builds a NextRequest
+# (local-30628-types.diff; same runtime: a missing onErrorReturnTo
+# falls back to the default page in getSafeRedirectUrl).
 # Ours, not upstream's: websocket-driver pinned 0.7.5 -> 0.8.3 (latest on npm; CRITICAL CVE-2026-140004 and others).
 set -e
 p=$(dirname "$0")
@@ -15,6 +20,7 @@ git apply --exclude=yarn.lock "$p/30675.diff" "$p/30467.diff" "$p/30471.diff"
 git apply -C0 --exclude=yarn.lock "$p/30473.diff"
 git apply --exclude=yarn.lock "$p/30627.diff"
 git apply --exclude=yarn.lock --exclude='packages/app-store/BookingPageTagManager*' "$p/30628.diff"
+git apply "$p/local-30628-types.diff"
 grep -q '"websocket-driver": "0.7.5"' package.json
 sed -i 's/"websocket-driver": "0.7.5"/"websocket-driver": "0.8.3"/' package.json
 for n in 30675 30467 30471 30473 30628; do
