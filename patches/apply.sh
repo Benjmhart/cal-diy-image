@@ -14,6 +14,7 @@
 # (local-30628-types.diff; same runtime: a missing onErrorReturnTo
 # falls back to the default page in getSafeRedirectUrl).
 # Ours, not upstream's: websocket-driver pinned 0.7.5 -> 0.8.3 (latest on npm; CRITICAL CVE-2026-140004 and others).
+# Ours: vite resolution 6.4.5 (#30473) -> 6.4.6 (CRITICAL CVE-2026-140097; found by the weekly rescan 2026-12-16).
 set -e
 p=$(dirname "$0")
 git apply --exclude=yarn.lock "$p/30675.diff" "$p/30467.diff" "$p/30471.diff"
@@ -23,6 +24,8 @@ git apply --exclude=yarn.lock --exclude='packages/app-store/BookingPageTagManage
 git apply "$p/local-30628-types.diff"
 grep -q '"websocket-driver": "0.7.5"' package.json
 sed -i 's/"websocket-driver": "0.7.5"/"websocket-driver": "0.8.3"/' package.json
+grep -q '"vite": "6.4.5"' package.json
+sed -i 's/"vite": "6.4.5",/"vite": "6.4.6",/' package.json   # root resolutions only (it ends with a comma there)
 for n in 30675 30467 30471 30473 30628; do
   git apply --reject --include=yarn.lock "$p/$n.diff" 2>/dev/null || true   # hunks clashing with an earlier PR: dropped
   echo "#$n yarn.lock hunks dropped: $(grep -c '^@@' yarn.lock.rej 2>/dev/null || echo 0)"; rm -f yarn.lock.rej
