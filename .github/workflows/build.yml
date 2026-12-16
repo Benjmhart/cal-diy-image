@@ -45,10 +45,16 @@ jobs:
         working-directory: src
         run: |
           grep -o '^[^#]*' .env.example > .env
+          # Docker Hub refuses GitHub runners (429 / auth errors, 2026-12-16): Google's mirror; 17 as in production.
+          grep -qx '    image: postgres' docker-compose.yml
+          sed -i 's#^    image: postgres$#    image: mirror.gcr.io/library/postgres:17#' docker-compose.yml
           docker compose up -d database
       - uses: docker/setup-buildx-action@v3
         with:
           driver-opts: network=container:database
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
       - name: Build
         uses: docker/build-push-action@v6
         with:
@@ -71,7 +77,7 @@ jobs:
         run: docker image ls "$IMAGE"
       - name: Trivy (report only)
         run: |
-          t() { docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/w" -w /w aquasec/trivy:0.58.1 "$@"; }
+          t() { docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/w" -w /w ghcr.io/aquasecurity/trivy:0.58.1 "$@"; }
           t image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 --format json -o trivy.json "$IMAGE:$SHA"
           t convert --format table trivy.json
           echo "=== Trivy totals (HIGH/CRITICAL, fixed upstream) ==="
