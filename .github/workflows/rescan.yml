@@ -26,7 +26,7 @@ jobs:
           img="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/cal.diy:latest"
           docker pull -q "$img"
           echo "DIGEST=$(docker inspect --format '{{index .RepoDigests 0}}' "$img")" >> "$GITHUB_ENV"
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/w" -w /w aquasec/trivy:0.58.1 \
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/w" -w /w ghcr.io/aquasecurity/trivy:0.58.1 \
             image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --format json -o trivy.json "$img"
       - name: New findings
         run: |
