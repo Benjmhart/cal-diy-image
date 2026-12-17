@@ -1,6 +1,6 @@
 # Weekly Trivy rescan of the published image (Ben 2026-12-16, "Weekly rescan, alert"): new CVEs against the running
 # image show up without a rebuild. Fails on any CRITICAL with a fix, or a fixable HIGH not in trivy-high-baseline.txt
-# (the HIGHs known at the last build); on failure opens an issue here (and ntfy, if the NTFY_TOPIC secret is set).
+# (the HIGHs known at the last build), or when upstream main moves or a patched PR closes; on failure opens an issue here (and ntfy, if the NTFY_TOPIC secret is set).
 # ponytail: scans :latest, which is the digest micro pins as long as every push is handed to micro.
 name: rescan
 on:
@@ -36,6 +36,19 @@ jobs:
               done | tee new.txt
           echo "digest: $DIGEST"
           [ ! -s new.txt ]
+      - name: Upstream moves
+        # Ben 2026-12-17 (dream): a merged patch PR or a new upstream main is when the patch list can shrink.
+        if: success() || failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          base=$(cat CALDIY_COMMIT); up=$(gh api repos/calcom/cal.diy/commits/main --jq .sha)
+          [ "$up" = "$base" ] || echo "UPSTREAM calcom/cal.diy main moved: ${base:0:7} -> ${up:0:7}" | tee -a new.txt
+          for n in $(ls patches | grep -o '^[0-9]\{5\}' | sort -u) 30715; do   # 30715: our websocket-driver PR
+            s=$(gh pr view "$n" -R calcom/cal.diy --json state --jq .state)
+            [ "$s" = OPEN ] || echo "UPSTREAM PR #$n is $s" | tee -a new.txt
+          done
+          [ ! -s new.txt ]
       - name: Alert
         if: failure()
         env:
@@ -45,5 +58,5 @@ jobs:
           body=$(printf 'Weekly rescan of %s found:\n\n```\n%s\n```\n\nRun: %s/%s/actions/runs/%s\n' \
             "$DIGEST" "$(cat new.txt 2>/dev/null || echo 'no result: the scan itself failed')" \
             "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")
-          gh issue create -R "$GITHUB_REPOSITORY" --title "Rescan $(date -u +%F): new vulnerabilities in cal.diy:latest" --body "$body"
+          gh issue create -R "$GITHUB_REPOSITORY" --title "Rescan $(date -u +%F): new vulnerabilities or upstream moves for cal.diy" --body "$body"
           [ -z "$NTFY_TOPIC" ] || curl -fsS -H "Title: cal.diy image: new vulnerabilities" --data-binary "$(cat new.txt 2>/dev/null)" "https://ntfy.sh/$NTFY_TOPIC"
