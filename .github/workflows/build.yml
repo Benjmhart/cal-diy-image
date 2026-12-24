@@ -5,7 +5,7 @@ name: build
 on:
   push:
     branches: [main]
-    paths-ignore: [.github/workflows/rescan.yml, trivy-high-baseline.txt]   # rescan edits don't move :latest
+    paths-ignore: [.github/workflows/rescan.yml, trivy-high-baseline.txt, upstream-known.txt]   # rescan edits don't move :latest
   workflow_dispatch:
 permissions:
   contents: read

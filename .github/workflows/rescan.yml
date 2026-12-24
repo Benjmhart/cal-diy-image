@@ -22,6 +22,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Trivy
+        id: trivy
         run: |
           img="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/cal.diy:latest"
           docker pull -q "$img"
@@ -29,6 +30,8 @@ jobs:
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/w" -w /w ghcr.io/aquasecurity/trivy:0.58.1 \
             image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --format json -o trivy.json "$img"
       - name: New findings
+        id: findings
+        shell: bash   # -o pipefail: a jq error must fail the step, not read as a clean week
         run: |
           jq -r '[.Results[].Vulnerabilities // [] | .[] | "\(.VulnerabilityID) \(.PkgName) \(.InstalledVersion)|\(.Severity)|\(.FixedVersion)"] | unique[]' trivy.json \
             | while IFS='|' read -r id sev fix; do
@@ -38,15 +41,17 @@ jobs:
           [ ! -s new.txt ]
       - name: Upstream moves
         # Ben 2026-12-17 (dream): a merged patch PR or a new upstream main is when the patch list can shrink.
+        # A line already in upstream-known.txt was reported once: add it there after the alert, so it isn't repeated weekly.
         if: success() || failure()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          base=$(cat CALDIY_COMMIT); up=$(gh api repos/calcom/cal.diy/commits/main --jq .sha)
-          [ "$up" = "$base" ] || echo "UPSTREAM calcom/cal.diy main moved: ${base:0:7} -> ${up:0:7}" | tee -a new.txt
+          base=$(cat CALDIY_COMMIT); up=$(gh api repos/calcom/cal.diy/commits/main --jq .sha) || up=LOOKUP-FAILED
+          note() { grep -qxF "$1" upstream-known.txt || echo "$1" | tee -a new.txt; }
+          [ "$up" = "$base" ] || note "UPSTREAM calcom/cal.diy main moved: ${base:0:7} -> ${up:0:7}"
           for n in $(ls patches | grep -o '^[0-9]\{5\}' | sort -u) 30715; do   # 30715: our websocket-driver PR
-            s=$(gh pr view "$n" -R calcom/cal.diy --json state --jq .state)
-            [ "$s" = OPEN ] || echo "UPSTREAM PR #$n is $s" | tee -a new.txt
+            s=$(gh pr view "$n" -R calcom/cal.diy --json state --jq .state) || s=LOOKUP-FAILED
+            [ "$s" = OPEN ] || note "UPSTREAM PR #$n is $s"
           done
           [ ! -s new.txt ]
       - name: Alert
@@ -55,7 +60,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
         run: |
-          body=$(printf 'Weekly rescan of %s found:\n\n```\n%s\n```\n\nRun: %s/%s/actions/runs/%s\n' \
+          body=$(printf 'Weekly rescan of %s (trivy: ${{ steps.trivy.outcome }}, findings: ${{ steps.findings.outcome }}) found:\n\n```\n%s\n```\n\nRun: %s/%s/actions/runs/%s\n' \
             "$DIGEST" "$(cat new.txt 2>/dev/null || echo 'no result: the scan itself failed')" \
             "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")
           gh issue create -R "$GITHUB_REPOSITORY" --title "Rescan $(date -u +%F): new vulnerabilities or upstream moves for cal.diy" --body "$body"

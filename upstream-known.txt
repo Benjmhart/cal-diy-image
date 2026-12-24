@@ -1,0 +1,1 @@
+# Upstream lines the weekly rescan already reported (exact lines from its issue); it skips these.
