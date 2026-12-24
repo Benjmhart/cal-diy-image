@@ -48,7 +48,7 @@ jobs:
         run: |
           base=$(cat CALDIY_COMMIT); up=$(gh api repos/calcom/cal.diy/commits/main --jq .sha) || up=LOOKUP-FAILED
           note() { grep -qxF "$1" upstream-known.txt || echo "$1" | tee -a new.txt; }
-          [ "$up" = "$base" ] || note "UPSTREAM calcom/cal.diy main moved: ${base:0:7} -> ${up:0:7}"
+          [ "$up" = "$base" ] || note "UPSTREAM calcom/cal.diy main moved: ${base:0:7} -> ${up:0:13}"
           for n in $(ls patches | grep -o '^[0-9]\{5\}' | sort -u) 30715; do   # 30715: our websocket-driver PR
             s=$(gh pr view "$n" -R calcom/cal.diy --json state --jq .state) || s=LOOKUP-FAILED
             [ "$s" = OPEN ] || note "UPSTREAM PR #$n is $s"
