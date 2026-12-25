@@ -1,0 +1,40 @@
+diff --git a/packages/features/auth/lib/next-auth-options.ts b/packages/features/auth/lib/next-auth-options.ts
+index 296e645..f741732 100644
+--- a/packages/features/auth/lib/next-auth-options.ts
++++ b/packages/features/auth/lib/next-auth-options.ts
+@@ -46,7 +46,6 @@ import type { JWT } from "next-auth/jwt";
+ import { encode } from "next-auth/jwt";
+ import AzureADProvider from "next-auth/providers/azure-ad";
+ import CredentialsProvider from "next-auth/providers/credentials";
+-import EmailProvider from "next-auth/providers/email";
+ import GoogleProvider from "next-auth/providers/google";
+ import type { Provider } from "next-auth/providers/index";
+ import { getOrgUsernameFromEmail } from "../signup/utils/getOrgUsernameFromEmail";
+@@ -356,14 +355,6 @@ if (OUTLOOK_LOGIN_ENABLED && OUTLOOK_CLIENT_ID && OUTLOOK_CLIENT_SECRET) {
+   );
+ }
+ 
+-providers.push(
+-  EmailProvider({
+-    type: "email",
+-    maxAge: 10 * 60 * 60, // Magic links are valid for 10 min only
+-    // Here we setup the sendVerificationRequest that calls the email template with the identifier (email) and token to verify.
+-    sendVerificationRequest: async (props) => (await import("./sendVerificationRequest")).default(props),
+-  })
+-);
+ 
+ function isNumber(n: string) {
+   return !Number.isNaN(parseFloat(n)) && !Number.isNaN(+n);
+diff --git a/packages/lib/default-cookies.ts b/packages/lib/default-cookies.ts
+index 19d987b..d033807 100644
+--- a/packages/lib/default-cookies.ts
++++ b/packages/lib/default-cookies.ts
+@@ -22,7 +22,7 @@ export function defaultCookies(useSecureCookies: boolean): CookiesOptions {
+     // To enable cookies on widgets,
+     // https://stackoverflow.com/questions/45094712/iframe-not-reading-cookies-in-chrome
+     // But we need to set it as `lax` in development
+-    sameSite: useSecureCookies ? "none" : "lax",
++    sameSite: "lax", // ours: "none" let any site POST to tRPC with the session (CSRF) and frame logged-in pages
+     path: "/",
+     secure: useSecureCookies,
+   };

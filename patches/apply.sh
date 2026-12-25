@@ -21,6 +21,10 @@
 # booker name's first " <" unsanitized, and a newline in the name skipped it entirely, so a name like
 # "q <x@evil.test>, y" added a recipient to the booking emails (live since Resend SMTP). Greedy name, address
 # without angle brackets, [\s\S] for newlines (local-sanitize-display-name.diff).
+# Ours, no upstream PR: next-auth's email (magic-link) provider was always on, so anyone could create an account by
+# email and Ben's address signed in without password or TOTP; and the session cookie was SameSite=None on https, so any
+# site could POST to tRPC as Ben (tRPC parses text/plain bodies as JSON; no Origin check) and frame his pages. Provider
+# removed (its only caller is the post-signup verify page; signups are off), cookie Lax (local-auth-hardening.diff).
 set -e
 p=$(dirname "$0")
 git apply --exclude=yarn.lock "$p/30675.diff" "$p/30467.diff" "$p/30471.diff"
@@ -30,6 +34,7 @@ git apply --exclude=yarn.lock --exclude='packages/app-store/BookingPageTagManage
 git apply "$p/local-30628-types.diff"
 git apply --exclude=yarn.lock "$p/30379.diff" "$p/30482.diff"
 git apply "$p/local-sanitize-display-name.diff"
+git apply "$p/local-auth-hardening.diff"
 grep -q '"websocket-driver": "0.7.5"' package.json
 sed -i 's/"websocket-driver": "0.7.5"/"websocket-driver": "0.8.3"/' package.json
 grep -q '"vite": "6.4.5"' package.json
