@@ -32,6 +32,8 @@
 # injection); i18n cache keyed on known locales; /api/book/event drops internal fields (noEmail, appsStatus,
 # luckyUsers, recurring-only, metadata.videoCallUrl); /api/link one answer for every bad token (padding oracle);
 # sendVerifyEmailCode mails only when a code is needed; reserveSlot only a future slot within the event's length.
+# /api/book/recurring-event: only recurring types, at most recurringEvent.count, one type, every occurrence
+# availability-checked (upstream checked only the first), recurringCount from the series length.
 set -e
 p=$(dirname "$0")
 git apply --exclude=yarn.lock "$p/30675.diff" "$p/30467.diff" "$p/30471.diff"
@@ -43,7 +45,8 @@ git apply --exclude=yarn.lock "$p/30379.diff" "$p/30482.diff"
 git apply "$p/local-sanitize-display-name.diff"
 git apply "$p/local-auth-hardening.diff"
 git apply "$p/local-intercom-get.diff"
-for n in booking-guests ics-names i18n-cache book-event-body link-oracle verify-email-relay reserve-slot-span; do
+for n in booking-guests ics-names i18n-cache book-event-body link-oracle verify-email-relay reserve-slot-span \
+  recurring-event-body; do
   git apply "$p/local-$n.diff"
 done
 grep -q '"websocket-driver": "0.7.5"' package.json

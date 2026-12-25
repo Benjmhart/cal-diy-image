@@ -1,0 +1,60 @@
+diff --git a/apps/web/pages/api/book/recurring-event.ts b/apps/web/pages/api/book/recurring-event.ts
+index dbb779b..41731b5 100644
+--- a/apps/web/pages/api/book/recurring-event.ts
++++ b/apps/web/pages/api/book/recurring-event.ts
+@@ -4,9 +4,11 @@ import { getRecurringBookingService } from "@calcom/features/bookings/di/Recurri
+ import type { BookingResponse } from "@calcom/features/bookings/types";
+ import { checkRateLimitAndThrowError } from "@calcom/lib/checkRateLimitAndThrowError";
+ import getIP from "@calcom/lib/getIP";
++import { HttpError } from "@calcom/lib/http-error";
+ import { checkCfTurnstileToken } from "@calcom/lib/server/checkCfTurnstileToken";
+ import { defaultResponder } from "@calcom/lib/server/defaultResponder";
+ import { piiHasher } from "@calcom/lib/server/PiiHasher";
++import { prisma } from "@calcom/prisma";
+ import type { NextApiRequest } from "next";
+ 
+ // @TODO: Didn't look at the contents of this function in order to not break old booking page.
+@@ -41,6 +43,29 @@ async function handler(req: NextApiRequest & RequestMeta) {
+     identifier: `createRecurringBooking:${piiHasher.hash(userIp)}`,
+   });
+   const session = await getServerSession({ req });
++  // ours: the booker UI sends one element per occurrence of a recurring event type, at most its
++  // recurringEvent.count, all for one event type. Anyone could send any number (one email, the rest unchecked
++  // and silent), for any event type, with recurringCount (the RRULE COUNT in the invite) and
++  // metadata.videoCallUrl (the dashboard Join link) of their choosing. noEmail, appsStatus and the recurring-
++  // only fields need no delete here: RecurringBookingService overwrites them.
++  const data = req.body;
++  const eventTypeId = Array.isArray(data) ? data[0]?.eventTypeId : undefined;
++  const eventType =
++    typeof eventTypeId === "number"
++      ? await prisma.eventType.findUnique({ where: { id: eventTypeId }, select: { recurringEvent: true } })
++      : null;
++  const maxCount = (eventType?.recurringEvent as { count?: number } | null)?.count;
++  if (
++    !maxCount ||
++    data.length > maxCount ||
++    data.some((b: { eventTypeId?: unknown }) => b?.eventTypeId !== eventTypeId)
++  ) {
++    throw new HttpError({ statusCode: 400, message: "Invalid recurring booking" });
++  }
++  for (const booking of data) {
++    if (booking.metadata) delete booking.metadata.videoCallUrl;
++    booking.recurringCount = data.length;
++  }
+   /* To mimic API behavior and comply with types */
+ 
+   const recurringBookingService = getRecurringBookingService();
+diff --git a/packages/features/bookings/lib/service/RecurringBookingService.ts b/packages/features/bookings/lib/service/RecurringBookingService.ts
+index fe3323f..53f0904 100644
+--- a/packages/features/bookings/lib/service/RecurringBookingService.ts
++++ b/packages/features/bookings/lib/service/RecurringBookingService.ts
+@@ -28,7 +28,8 @@ export const handleNewRecurringBooking = async function (
+   });
+   const appsStatus: AppsStatus[] | undefined = undefined;
+ 
+-  const numSlotsToCheckForAvailability = 1;
++  // ours (upstream: 1): every occurrence is checked, else all but the first could be booked over anything.
++  const numSlotsToCheckForAvailability = allRecurringDates.length;
+ 
+   let thirdPartyRecurringEventId = null;
+ 
