@@ -1,0 +1,11 @@
+diff --git a/packages/emails/lib/sanitizeDisplayName.ts b/packages/emails/lib/sanitizeDisplayName.ts
+index 53ee5ff..b52cfeb 100644
+--- a/packages/emails/lib/sanitizeDisplayName.ts
++++ b/packages/emails/lib/sanitizeDisplayName.ts
+@@ -1,5 +1,5 @@
+ export const sanitizeDisplayName = (nameAndEmail: string) => {
+-  const match = nameAndEmail.match(/^(.*?)\s<(.*)>$/);
++  const match = nameAndEmail.match(/^([\s\S]*)\s<([^<>]*)>$/);
+ 
+   if (match) {
+     const sanitizedName = sanitize(match[1]);

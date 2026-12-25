@@ -17,6 +17,10 @@
 # falls back to the default page in getSafeRedirectUrl).
 # Ours, not upstream's: websocket-driver pinned 0.7.5 -> 0.8.3 (latest on npm; CRITICAL CVE-2026-140004 and others).
 # Ours: vite resolution 6.4.5 (#30473) -> 6.4.6 (CRITICAL CVE-2026-140097; found by the weekly rescan 2026-12-16).
+# Ours, no upstream PR (reported privately, if Ben agrees): sanitizeDisplayName's lazy regex left everything after a
+# booker name's first " <" unsanitized, and a newline in the name skipped it entirely, so a name like
+# "q <x@evil.test>, y" added a recipient to the booking emails (live since Resend SMTP). Greedy name, address
+# without angle brackets, [\s\S] for newlines (local-sanitize-display-name.diff).
 set -e
 p=$(dirname "$0")
 git apply --exclude=yarn.lock "$p/30675.diff" "$p/30467.diff" "$p/30471.diff"
@@ -25,6 +29,7 @@ git apply --exclude=yarn.lock "$p/30627.diff"
 git apply --exclude=yarn.lock --exclude='packages/app-store/BookingPageTagManager*' "$p/30628.diff"
 git apply "$p/local-30628-types.diff"
 git apply --exclude=yarn.lock "$p/30379.diff" "$p/30482.diff"
+git apply "$p/local-sanitize-display-name.diff"
 grep -q '"websocket-driver": "0.7.5"' package.json
 sed -i 's/"websocket-driver": "0.7.5"/"websocket-driver": "0.8.3"/' package.json
 grep -q '"vite": "6.4.5"' package.json
