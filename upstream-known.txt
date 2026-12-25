@@ -1,1 +1,2 @@
 # Upstream lines the weekly rescan already reported (exact lines from its issue); it skips these.
+UPSTREAM calcom/cal.diy main moved: ae027bb -> f54cedca20f59
