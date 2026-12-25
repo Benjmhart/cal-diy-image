@@ -1,0 +1,11 @@
+diff --git a/packages/app-store/intercom/api/index.ts b/packages/app-store/intercom/api/index.ts
+--- a/packages/app-store/intercom/api/index.ts
++++ b/packages/app-store/intercom/api/index.ts
+@@ -2,5 +2,6 @@
+ export { default as callback } from "./callback";
+ export { default as initialize } from "./initialize";
+ export { default as configure } from "./configure";
+-export { default as get } from "./get";
++// ours: get served ?url= raw inside an inline <script> to anyone (reflected XSS); Intercom messenger unused
++// export { default as get } from "./get";
+ export { default as sheet } from "./sheet";
