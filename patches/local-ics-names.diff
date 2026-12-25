@@ -1,0 +1,57 @@
+diff --git a/packages/emails/lib/generateIcsString.ts b/packages/emails/lib/generateIcsString.ts
+index d327b55..c92794a 100644
+--- a/packages/emails/lib/generateIcsString.ts
++++ b/packages/emails/lib/generateIcsString.ts
+@@ -47,6 +47,11 @@ const toICalDateArray = (date: string): DateArray => {
+   ] satisfies DateArray;
+ };
+ 
++// ours: ics@2.37.0 writes CN=<name> raw, so CR/LF in a booker name injected ATTENDEE/URL/VALARM/VEVENT lines and
++// ":" or ";" ended the parameter early; its TEXT escaping misses a lone CR (title, description, location)
++const cn = (name: string) => name?.replace(/[\r\n\u2028\u2029";:]+/g, " ");
++const text = (value: string) => value?.replace(/\r\n?/g, "\n");
++
+ const generateIcsString = ({
+   event,
+   status,
+@@ -79,10 +84,10 @@ const generateIcsString = ({
+     end: toICalDateArray(event.endTime),
+     startInputType: "utc",
+     productId: "calcom/ics",
+-    title: event.title,
+-    description: getRichDescription(event, t),
++    title: text(event.title),
++    description: text(getRichDescription(event, t)),
+     organizer: {
+-      name: event.organizer.name,
++      name: cn(event.organizer.name),
+       ...(event.hideOrganizerEmail && !isOrganizerExempt
+         ? { email: "no-reply@cal.com" }
+         : { email: event.organizer.email }),
+@@ -90,7 +95,7 @@ const generateIcsString = ({
+     ...{ recurrenceRule },
+     attendees: [
+       ...event.attendees.map((attendee: Person) => ({
+-        name: attendee.name,
++        name: cn(attendee.name),
+         email: attendee.email,
+         partstat,
+         role: icsRole,
+@@ -98,7 +103,7 @@ const generateIcsString = ({
+       })),
+       ...(event.team?.members
+         ? event.team?.members.map((member: Person) => ({
+-            name: member.name,
++            name: cn(member.name),
+             email: member.email,
+             partstat,
+             role: icsRole,
+@@ -106,7 +111,7 @@ const generateIcsString = ({
+           }))
+         : []),
+     ],
+-    location: location ?? undefined,
++    location: location ? text(location) : undefined,
+     method: status === "CANCELLED" ? "CANCEL" : "REQUEST",
+     status,
+     ...(event.hideCalendarEventDetails ? { classification: "PRIVATE" } : {}),

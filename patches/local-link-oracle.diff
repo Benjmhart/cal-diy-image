@@ -1,0 +1,33 @@
+diff --git a/apps/web/app/api/link/route.ts b/apps/web/app/api/link/route.ts
+index 000ca24..98d743a 100644
+--- a/apps/web/app/api/link/route.ts
++++ b/apps/web/app/api/link/route.ts
+@@ -35,9 +35,16 @@ async function handler(request: NextRequest) {
+ 
+   const { action, token, reason } = querySchema.parse(Object.fromEntries(searchParams.entries()));
+ 
+-  const decryptedData = JSON.parse(
+-    symmetricDecrypt(decodeURIComponent(token), process.env.CALENDSO_ENCRYPTION_KEY || "")
+-  );
++  // ours: the token is AES-CBC without a MAC, and "bad decrypt", a JSON SyntaxError and a ZodError used to come back
++  // as three different answers: a padding oracle that forges tokens. Every bad token now gets the same one.
++  let decryptedData: z.infer<typeof decryptedSchema>;
++  try {
++    decryptedData = decryptedSchema.parse(
++      JSON.parse(symmetricDecrypt(decodeURIComponent(token), process.env.CALENDSO_ENCRYPTION_KEY || ""))
++    );
++  } catch {
++    return NextResponse.json({ message: "Invalid link" }, { status: 400 });
++  }
+ 
+   const {
+     bookingUid,
+@@ -46,7 +53,7 @@ async function handler(request: NextRequest) {
+     platformRescheduleUrl,
+     platformCancelUrl,
+     platformBookingUrl,
+-  } = decryptedSchema.parse(decryptedData);
++  } = decryptedData;
+ 
+   const booking = await prisma.booking.findUniqueOrThrow({
+     where: { uid: bookingUid },

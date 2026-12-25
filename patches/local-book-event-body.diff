@@ -1,0 +1,27 @@
+diff --git a/apps/web/pages/api/book/event.ts b/apps/web/pages/api/book/event.ts
+index c30bcb1..f0abea8 100644
+--- a/apps/web/pages/api/book/event.ts
++++ b/apps/web/pages/api/book/event.ts
+@@ -40,6 +40,22 @@ async function handler(req: NextApiRequest & { userId?: number; traceContext: Tr
+   });
+ 
+   const session = await getServerSession({ req });
++  // ours: internal fields the booker UI never sends here. From anyone they silenced the booking emails (noEmail),
++  // forged the organizer email's app status (appsStatus), skipped the availability check (allRecurringDates without
++  // isFirstRecurringSlot), picked round-robin hosts (luckyUsers) or set the dashboard's Join link (metadata.videoCallUrl).
++  for (const key of [
++    "noEmail",
++    "appsStatus",
++    "luckyUsers",
++    "allRecurringDates",
++    "isFirstRecurringSlot",
++    "numSlotsToCheckForAvailability",
++    "currentRecurringIndex",
++    "thirdPartyRecurringEventId",
++  ]) {
++    delete req.body[key];
++  }
++  if (req.body.metadata) delete req.body.metadata.videoCallUrl;
+   /* To mimic API behavior and comply with types */
+   req.body = {
+     ...req.body,

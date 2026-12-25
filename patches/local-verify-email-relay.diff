@@ -1,0 +1,56 @@
+diff --git a/packages/trpc/server/routers/viewer/auth/sendVerifyEmailCode.handler.ts b/packages/trpc/server/routers/viewer/auth/sendVerifyEmailCode.handler.ts
+index b89f273..5eceb53 100644
+--- a/packages/trpc/server/routers/viewer/auth/sendVerifyEmailCode.handler.ts
++++ b/packages/trpc/server/routers/viewer/auth/sendVerifyEmailCode.handler.ts
+@@ -1,8 +1,12 @@
++import { getServerSession } from "@calcom/features/auth/lib/getServerSession";
+ import { sendEmailVerificationByCode } from "@calcom/features/auth/lib/verifyEmail";
+ import { getEventTypeService } from "@calcom/features/eventtypes/di/EventTypeService.container";
+ import { checkRateLimitAndThrowError } from "@calcom/lib/checkRateLimitAndThrowError";
+ import getIP from "@calcom/lib/getIP";
+ import { hashEmail, piiHasher } from "@calcom/lib/server/PiiHasher";
++import { prisma } from "@calcom/prisma";
++import { checkEmailVerificationRequired } from "../../publicViewer/checkIfUserEmailVerificationRequired.handler";
++import { TRPCError } from "@trpc/server";
+ import type { NextApiRequest } from "next";
+ import type { TRPCContext } from "../../../createContext";
+ import type { TSendVerifyEmailCodeSchema } from "./sendVerifyEmailCode.schema";
+@@ -13,6 +17,20 @@ type SendVerifyEmailCode = {
+ };
+ 
+ export const sendVerifyEmailCodeHandler = async ({ input, req }: SendVerifyEmailCode) => {
++  // ours: this public route mailed any address from our domain. Send only when the booker UI would ask for a code:
++  // the event type requires booker verification, or the email is one that must be verified (as the booker checks);
++  // or the caller is signed in (AddVerifiedEmail in event-type settings sends no eventTypeId).
++  const eventType = input.eventTypeId
++    ? await prisma.eventType.findUnique({
++        where: { id: input.eventTypeId },
++        select: { requiresBookerEmailVerification: true },
++      })
++    : null;
++  const needed =
++    eventType?.requiresBookerEmailVerification ||
++    (await checkEmailVerificationRequired({ email: input.email })) ||
++    (req && (await getServerSession({ req: req as NextApiRequest }))?.user);
++  if (!needed) throw new TRPCError({ code: "BAD_REQUEST", message: "email_verification_not_required" });
+   const identifier = req ? piiHasher.hash(getIP(req as NextApiRequest)) : hashEmail(input.email);
+   return sendVerifyEmailCode({ input, identifier });
+ };
+diff --git a/packages/trpc/server/routers/viewer/auth/sendVerifyEmailCode.schema.ts b/packages/trpc/server/routers/viewer/auth/sendVerifyEmailCode.schema.ts
+index bc79c1c..a87314b 100644
+--- a/packages/trpc/server/routers/viewer/auth/sendVerifyEmailCode.schema.ts
++++ b/packages/trpc/server/routers/viewer/auth/sendVerifyEmailCode.schema.ts
+@@ -1,3 +1,4 @@
++import { emailSchema } from "@calcom/prisma/zod-utils";
+ import { z } from "zod";
+ 
+ export type TSendVerifyEmailCodeSchema = {
+@@ -9,7 +10,7 @@ export type TSendVerifyEmailCodeSchema = {
+ };
+ 
+ export const ZSendVerifyEmailCodeSchema: z.ZodType<TSendVerifyEmailCodeSchema> = z.object({
+-  email: z.string().min(1),
++  email: emailSchema, // ours: was z.string().min(1); it is a recipient (same check as the booking form)
+   username: z.string().optional(),
+   language: z.string(),
+   isVerifyingEmail: z.boolean().optional(),

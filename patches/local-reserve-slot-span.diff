@@ -1,0 +1,37 @@
+diff --git a/packages/trpc/server/routers/viewer/slots/reserveSlot.handler.ts b/packages/trpc/server/routers/viewer/slots/reserveSlot.handler.ts
+index f7e8ced..6ee00d1 100644
+--- a/packages/trpc/server/routers/viewer/slots/reserveSlot.handler.ts
++++ b/packages/trpc/server/routers/viewer/slots/reserveSlot.handler.ts
+@@ -29,7 +29,7 @@ export const reserveSlotHandler = async ({ ctx, input }: ReserveSlotOptions) =>
+   const releaseAt = dayjs.utc().add(parseInt(MINUTES_TO_BOOK), "minutes").format();
+   const eventType = await prisma.eventType.findUnique({
+     where: { id: eventTypeId },
+-    select: { users: { select: { id: true } }, seatsPerTimeSlot: true },
++    select: { users: { select: { id: true } }, seatsPerTimeSlot: true, length: true, metadata: true },
+   });
+ 
+   if (!eventType) {
+@@ -39,6 +39,23 @@ export const reserveSlotHandler = async ({ ctx, input }: ReserveSlotOptions) =>
+     });
+   }
+ 
++  // ours: every reservation is a busy block for the event type's users on every booking page, and start/end were
++  // free strings: one anonymous call every 5 min could reserve years. Allow only a future slot no longer than the
++  // event's longest duration.
++  const start = dayjs.utc(slotUtcStartDate);
++  const end = dayjs.utc(slotUtcEndDate);
++  const durations = (eventType.metadata as { multipleDuration?: number[] } | null)?.multipleDuration ?? [];
++  const maxMinutes = Math.max(eventType.length, ...durations);
++  if (
++    !start.isValid() ||
++    !end.isValid() ||
++    !end.isAfter(start) ||
++    start.isBefore(dayjs.utc()) ||
++    end.diff(start, "minute") > maxMinutes
++  ) {
++    throw new TRPCError({ message: "Invalid slot", code: "BAD_REQUEST" });
++  }
++
+   let shouldReserveSlot = true;
+ 
+   // If this is a seated event then don't reserve a slot

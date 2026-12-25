@@ -27,6 +27,11 @@
 # removed (its only caller is the post-signup verify page; signups are off), cookie Lax (local-auth-hardening.diff).
 # Ours, no upstream PR: /api/integrations/intercom/get (no login needed, app need not be installed) put ?url= raw into
 # an inline <script> served as text/html: reflected XSS on our origin. Handler unexported (local-intercom-get.diff).
+# Ours, no upstream PRs, round-3 audit 2026-12-24 (cal-diy-security findings/2026-12-24/audit-r3-*, checks in
+# audit-r3 F-fixes): guests max 10 and none via a hidden field; ics names without CR/LF/";: (ATTENDEE/VEVENT
+# injection); i18n cache keyed on known locales; /api/book/event drops internal fields (noEmail, appsStatus,
+# luckyUsers, recurring-only, metadata.videoCallUrl); /api/link one answer for every bad token (padding oracle);
+# sendVerifyEmailCode mails only when a code is needed; reserveSlot only a future slot within the event's length.
 set -e
 p=$(dirname "$0")
 git apply --exclude=yarn.lock "$p/30675.diff" "$p/30467.diff" "$p/30471.diff"
@@ -38,6 +43,9 @@ git apply --exclude=yarn.lock "$p/30379.diff" "$p/30482.diff"
 git apply "$p/local-sanitize-display-name.diff"
 git apply "$p/local-auth-hardening.diff"
 git apply "$p/local-intercom-get.diff"
+for n in booking-guests ics-names i18n-cache book-event-body link-oracle verify-email-relay reserve-slot-span; do
+  git apply "$p/local-$n.diff"
+done
 grep -q '"websocket-driver": "0.7.5"' package.json
 sed -i 's/"websocket-driver": "0.7.5"/"websocket-driver": "0.8.3"/' package.json
 grep -q '"vite": "6.4.5"' package.json

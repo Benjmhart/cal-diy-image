@@ -1,0 +1,21 @@
+diff --git a/packages/features/bookings/lib/getBookingResponsesSchema.ts b/packages/features/bookings/lib/getBookingResponsesSchema.ts
+index e4be05e..80863ca 100644
+--- a/packages/features/bookings/lib/getBookingResponsesSchema.ts
++++ b/packages/features/bookings/lib/getBookingResponsesSchema.ts
+@@ -178,6 +178,16 @@ async function superRefineField({
+   }
+ 
+   if (field.type === "multiemail") {
++    // ours: every guest gets our booking emails; a hidden guests field must not accept them from the API
++    if (field.name === "guests" && field.hidden) {
++      responses[field.name] = [];
++      return;
++    }
++    // ours: and an anonymous booking may add at most 10 (no upstream limit; the API took thousands)
++    if (field.name === "guests" && value instanceof Array && value.length > 10) {
++      zodCtx.addIssue({ code: z.ZodIssueCode.custom, message: m("Too many guests (max 10)") });
++      return;
++    }
+     const emailsParsed = emailSchema.array().safeParse(value);
+ 
+     if (isRequired && (!value || (value as unknown[]).length === 0)) {
