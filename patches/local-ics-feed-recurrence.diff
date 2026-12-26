@@ -1,0 +1,36 @@
+diff --git a/packages/app-store/ics-feedcalendar/lib/CalendarService.ts b/packages/app-store/ics-feedcalendar/lib/CalendarService.ts
+index a0c039b45d..272eb8114b 100644
+--- a/packages/app-store/ics-feedcalendar/lib/CalendarService.ts
++++ b/packages/app-store/ics-feedcalendar/lib/CalendarService.ts
+@@ -138,7 +138,6 @@ class ICSFeedCalendarService implements Calendar {
+ 
+   async getAvailability(params: GetAvailabilityParams): Promise<EventBusyDate[]> {
+     const { dateFrom, dateTo, selectedCalendars } = params;
+-    const startISOString = new Date(dateFrom).toISOString();
+ 
+     const calendars = await this.fetchCalendars();
+ 
+@@ -222,11 +221,9 @@ class ICSFeedCalendarService implements Calendar {
+ 
+           const start = dayjs(dateFrom);
+           const end = dayjs(dateTo);
+-          const startDate = ICAL.Time.fromDateTimeString(startISOString);
+-          startDate.hour = event.startDate.hour;
+-          startDate.minute = event.startDate.minute;
+-          startDate.second = event.startDate.second;
+-          const iterator = event.iterator(startDate);
++          // ours: from the event's own DTSTART. ical.js takes an argument here as the DTSTART, so a rule that names no day
++          // (yearly, a finished COUNT, every 2 weeks) "occurred" on whatever day was queried (upstream #30346)
++          const iterator = event.iterator();
+           let current: ICAL.Time;
+           let currentEvent;
+           let currentStart = null;
+@@ -239,6 +236,8 @@ class ICSFeedCalendarService implements Calendar {
+             // returned
+             (current = iterator.next())
+           ) {
++            // occurrences before the window don't use up the 365 tries
++            if (dayjs(current.toJSDate()).isBefore(start.subtract(2, "day"))) continue;
+             maxIterations -= 1;
+ 
+             try {

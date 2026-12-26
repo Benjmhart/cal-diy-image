@@ -37,6 +37,9 @@
 # Ours, not security: booking mails with an invite go through Resend's HTTP API when Resend is the mail host, because
 # its SMTP relay drops method=REQUEST and empties event.ics (resend/resend-go#179); SMTP stays the fallback
 # (local-resend-invite.diff, check: check-resend-invite.mjs).
+# Ours, not security: the ICS feed's repeating events run from their own start, not from the day being asked about, so
+# booking no longer refuses slots the page offers. Upstream #30346; PRs #30360 and #30519 (open) make the same change
+# plus a rewrite and the CalDAV service, which we don't use (local-ics-feed-recurrence.diff, check: check-ics-feed.mjs).
 set -e
 p=$(dirname "$0")
 git apply --exclude=yarn.lock "$p/30675.diff" "$p/30467.diff" "$p/30471.diff"
@@ -49,7 +52,7 @@ git apply "$p/local-sanitize-display-name.diff"
 git apply "$p/local-auth-hardening.diff"
 git apply "$p/local-intercom-get.diff"
 for n in booking-guests ics-names i18n-cache book-event-body link-oracle verify-email-relay reserve-slot-span \
-  recurring-event-body resend-invite; do
+  recurring-event-body resend-invite ics-feed-recurrence; do
   git apply "$p/local-$n.diff"
 done
 grep -q '"websocket-driver": "0.7.5"' package.json
