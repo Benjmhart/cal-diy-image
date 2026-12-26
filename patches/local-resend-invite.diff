@@ -1,0 +1,95 @@
+diff --git a/packages/emails/lib/resendInviteTransport.ts b/packages/emails/lib/resendInviteTransport.ts
+new file mode 100644
+index 0000000000..e6658ab89f
+--- /dev/null
++++ b/packages/emails/lib/resendInviteTransport.ts
+@@ -0,0 +1,60 @@
++// ours: Resend's SMTP relay rebuilds the MIME: nodemailer's inline text/calendar part becomes "attachment-0" without
++// method=REQUEST and event.ics arrives empty, so no calendar takes the invite (also resend/resend-go#179). Its HTTP
++// API keeps an attachment's content type, so mails with an invite go there, with the same key.
++type InviteMail = {
++  data: {
++    from?: unknown;
++    subject?: string;
++    html?: unknown;
++    text?: unknown;
++    icalEvent?: unknown;
++  };
++  message: {
++    getEnvelope(): { to: string[] };
++    getAddresses(): Record<string, { address?: string }[] | undefined>;
++    messageId(): string;
++  };
++};
++
++export const resendApiKey = () =>
++  process.env.RESEND_API_KEY ||
++  (process.env.EMAIL_SERVER_HOST === "smtp.resend.com" ? process.env.EMAIL_SERVER_PASSWORD : undefined);
++
++export const resendInviteTransport = (apiKey: string) => ({
++  name: "resend-invite",
++  version: "1",
++  send(mail: InviteMail, callback: (err: Error | null, info?: unknown) => void) {
++    post(apiKey, mail).then(
++      (info) => callback(null, info),
++      (err) => callback(err)
++    );
++  },
++});
++
++async function post(apiKey: string, { data, message }: InviteMail) {
++  const ics = data.icalEvent as { filename: string; content: string; method: string };
++  const to = message.getEnvelope().to;
++  const replyTo = (message.getAddresses()["reply-to"] ?? []).map(({ address }) => address);
++  const res = await fetch("https://api.resend.com/emails", {
++    method: "POST",
++    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
++    signal: AbortSignal.timeout(15000),
++    body: JSON.stringify({
++      from: data.from,
++      to,
++      ...(replyTo.length ? { reply_to: replyTo } : {}),
++      subject: data.subject?.replace(/[\r\n]+/g, " "),
++      html: data.html,
++      text: data.text,
++      attachments: [
++        {
++          filename: ics.filename,
++          content: Buffer.from(ics.content, "utf8").toString("base64"),
++          content_type: `text/calendar; charset=utf-8; method=${ics.method}`,
++        },
++      ],
++    }),
++  });
++  if (!res.ok) throw new Error(`Resend API ${res.status}: ${(await res.text()).slice(0, 300)}`);
++  return { messageId: message.messageId(), envelope: { to } };
++}
+diff --git a/packages/emails/templates/_base-email.ts b/packages/emails/templates/_base-email.ts
+index 703e9669bf..edaffc9479 100644
+--- a/packages/emails/templates/_base-email.ts
++++ b/packages/emails/templates/_base-email.ts
+@@ -9,6 +9,7 @@ import { getServerErrorFromUnknown } from "@calcom/lib/server/getServerErrorFrom
+ import { setTestEmail } from "@calcom/lib/testEmails";
+ import { prisma } from "@calcom/prisma";
+ 
++import { resendApiKey, resendInviteTransport } from "../lib/resendInviteTransport";
+ import { sanitizeDisplayName } from "../lib/sanitizeDisplayName";
+ 
+ export default class BaseEmail {
+@@ -72,6 +73,16 @@ export default class BaseEmail {
+       ...(parseSubject.success && { subject: decodeHTML(parseSubject.data) }),
+     };
+     const { createTransport } = await import("nodemailer");
++    const apiKey = resendApiKey();
++    if (apiKey && (payload.icalEvent as { content?: string } | null | undefined)?.content) {
++      try {
++        await createTransport(resendInviteTransport(apiKey)).sendMail(payloadWithUnEscapedSubject);
++        return "send mail async";
++      } catch (e) {
++        // refused (rate limit, outage): the SMTP path below still delivers the mail, only its invite is unusable
++        console.error("sendEmail: Resend API failed, falling back to SMTP", e);
++      }
++    }
+     await new Promise((resolve, reject) =>
+       createTransport(this.getMailerOptions().transport).sendMail(
+         payloadWithUnEscapedSubject,

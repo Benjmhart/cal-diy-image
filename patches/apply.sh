@@ -34,6 +34,9 @@
 # sendVerifyEmailCode mails only when a code is needed; reserveSlot only a future slot within the event's length.
 # /api/book/recurring-event: only recurring types, at most recurringEvent.count, one type, every occurrence
 # availability-checked (upstream checked only the first), recurringCount from the series length.
+# Ours, not security: booking mails with an invite go through Resend's HTTP API when Resend is the mail host, because
+# its SMTP relay drops method=REQUEST and empties event.ics (resend/resend-go#179); SMTP stays the fallback
+# (local-resend-invite.diff, check: check-resend-invite.mjs).
 set -e
 p=$(dirname "$0")
 git apply --exclude=yarn.lock "$p/30675.diff" "$p/30467.diff" "$p/30471.diff"
@@ -46,7 +49,7 @@ git apply "$p/local-sanitize-display-name.diff"
 git apply "$p/local-auth-hardening.diff"
 git apply "$p/local-intercom-get.diff"
 for n in booking-guests ics-names i18n-cache book-event-body link-oracle verify-email-relay reserve-slot-span \
-  recurring-event-body; do
+  recurring-event-body resend-invite; do
   git apply "$p/local-$n.diff"
 done
 grep -q '"websocket-driver": "0.7.5"' package.json
