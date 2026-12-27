@@ -1,0 +1,145 @@
+diff --git a/packages/emails/email-manager.ts b/packages/emails/email-manager.ts
+index b2e4249..e286f7e 100644
+--- a/packages/emails/email-manager.ts
++++ b/packages/emails/email-manager.ts
+@@ -506,7 +506,6 @@ export const sendCancelledEmailsAndSMS = async (
+   const calendarEvent = formatCalEvent(calEvent);
+   const emailsToSend: Promise<unknown>[] = [];
+   const calEventLength = calendarEvent.length;
+-  const eventDuration = dayjs(calEvent.endTime).diff(calEvent.startTime, "minutes");
+   const organizationSettings = await fetchOrganizationEmailSettings(calEvent.organizationId);
+ 
+   if (typeof calEventLength !== "number") {
+@@ -531,25 +530,8 @@ export const sendCancelledEmailsAndSMS = async (
+   if (!shouldSkipAttendeeEmailWithSettings(eventTypeMetadata, organizationSettings, EmailType.CANCELLATION)) {
+     emailsToSend.push(
+       ...calendarEvent.attendees.map((attendee) => {
+-        return sendEmail(
+-          () =>
+-            new AttendeeCancelledEmail(
+-              {
+-                ...calendarEvent,
+-                title: getEventName({
+-                  ...eventNameObject,
+-                  t: attendee.language.translate,
+-                  attendeeName: attendee.name,
+-                  host: calendarEvent.organizer.name,
+-                  eventType: calendarEvent.title,
+-                  eventDuration,
+-                  ...(calendarEvent.responses && { bookingFields: calendarEvent.responses }),
+-                  ...(calendarEvent.location && { location: calendarEvent.location }),
+-                }),
+-              },
+-              attendee
+-            )
+-        );
++        // ours: calendarEvent.title is the full booking title already; getEventName() around it repeated the names
++        return sendEmail(() => new AttendeeCancelledEmail(calendarEvent, attendee));
+       })
+     );
+   }
+diff --git a/packages/emails/lib/generateIcsFile.ts b/packages/emails/lib/generateIcsFile.ts
+index 7e0f79b..7e6dd6e 100644
+--- a/packages/emails/lib/generateIcsFile.ts
++++ b/packages/emails/lib/generateIcsFile.ts
+@@ -1,6 +1,7 @@
+ import type { TFunction } from "i18next";
+ import type { EventStatus } from "ics";
+ 
++import { EMAIL_FROM_NAME } from "@calcom/lib/constants";
+ import type { CalendarEvent } from "@calcom/types/Calendar";
+ 
+ import generateIcsString from "./generateIcsString";
+@@ -10,6 +11,18 @@ export enum GenerateIcsRole {
+   ORGANIZER = "organizer",
+ }
+ 
++// ours: Gmail says "Unable to load event" on the host's copy (real test 2026-12-26) while the guest's copy works, likely
++// because the host is both its reader and its ORGANIZER. So the host's copy names the sending address as organizer and
++// the host as an attendee. Not when cal writes the event to the host's calendar itself: that event has the same UID and
++// the host as organizer. A read-only ICS feed (or the empty row the calendars page may store) can't be written to.
++const hostCopyOrganizer = (calEvent: CalendarEvent) => {
++  const written = calEvent.destinationCalendar?.some(
++    ({ integration }) => integration && integration !== "ics-feed_calendar"
++  );
++  const email = process.env.EMAIL_FROM;
++  return email && !written ? { name: EMAIL_FROM_NAME, email } : undefined;
++};
++
+ export default function generateIcsFile({
+   calEvent,
+   role,
+@@ -35,6 +48,7 @@ export default function generateIcsFile({
+       event: calEvent,
+       status,
+       t,
++      hostCopyOrganizer: role === GenerateIcsRole.ORGANIZER ? hostCopyOrganizer(calEvent) : undefined,
+     }),
+     method: status === "CANCELLED" ? "CANCEL" : "REQUEST",
+   };
+diff --git a/packages/emails/lib/generateIcsString.ts b/packages/emails/lib/generateIcsString.ts
+index c92794a..97bfd45 100644
+--- a/packages/emails/lib/generateIcsString.ts
++++ b/packages/emails/lib/generateIcsString.ts
+@@ -57,11 +57,14 @@ const generateIcsString = ({
+   status,
+   partstat = "ACCEPTED",
+   t,
++  hostCopyOrganizer,
+ }: {
+   event: ICSCalendarEvent;
+   status: EventStatus;
+   partstat?: ParticipationStatus;
+   t?: TFunction;
++  /** ours: stands in as ORGANIZER in the host's own copy, where the host becomes an attendee */
++  hostCopyOrganizer?: { name: string; email: string };
+ }): string | undefined => {
+   const location = getVideoCallUrlFromCalEvent(event) || event.location;
+ 
+@@ -86,15 +89,17 @@ const generateIcsString = ({
+     productId: "calcom/ics",
+     title: text(event.title),
+     description: text(getRichDescription(event, t)),
+-    organizer: {
+-      name: cn(event.organizer.name),
+-      ...(event.hideOrganizerEmail && !isOrganizerExempt
+-        ? { email: "no-reply@cal.com" }
+-        : { email: event.organizer.email }),
+-    },
++    organizer: hostCopyOrganizer
++      ? { name: cn(hostCopyOrganizer.name), email: hostCopyOrganizer.email }
++      : {
++          name: cn(event.organizer.name),
++          ...(event.hideOrganizerEmail && !isOrganizerExempt
++            ? { email: "no-reply@cal.com" }
++            : { email: event.organizer.email }),
++        },
+     ...{ recurrenceRule },
+     attendees: [
+-      ...event.attendees.map((attendee: Person) => ({
++      ...[...(hostCopyOrganizer ? [event.organizer] : []), ...event.attendees].map((attendee: Person) => ({
+         name: cn(attendee.name),
+         email: attendee.email,
+         partstat,
+diff --git a/packages/features/bookings/lib/service/RegularBookingService.ts b/packages/features/bookings/lib/service/RegularBookingService.ts
+index 9b075f9..b84857e 100644
+--- a/packages/features/bookings/lib/service/RegularBookingService.ts
++++ b/packages/features/bookings/lib/service/RegularBookingService.ts
+@@ -2019,9 +2019,14 @@ async function handler(
+ 
+       const calendarResult = results.find((result) => result.type.includes("_calendar"));
+ 
+-      evt.iCalUID = Array.isArray(calendarResult?.updatedEvent)
+-        ? calendarResult?.updatedEvent[0]?.iCalUID
+-        : calendarResult?.updatedEvent?.iCalUID || undefined;
++      // ours: no calendar, or a read-only one, returns no iCalUID: keep the booking's, or the reschedule mail carries
++      // another UID than the invite and the old event stays in every calendar
++      evt.iCalUID =
++        (Array.isArray(calendarResult?.updatedEvent)
++          ? calendarResult?.updatedEvent[0]?.iCalUID
++          : calendarResult?.updatedEvent?.iCalUID) ||
++        evt.iCalUID ||
++        undefined;
+     }
+ 
+     evt.appsStatus = handleAppsStatus(results, booking, reqAppsStatus);

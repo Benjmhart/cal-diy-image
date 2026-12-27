@@ -52,7 +52,7 @@ git apply "$p/local-sanitize-display-name.diff"
 git apply "$p/local-auth-hardening.diff"
 git apply "$p/local-intercom-get.diff"
 for n in booking-guests ics-names i18n-cache book-event-body link-oracle verify-email-relay reserve-slot-span \
-  recurring-event-body resend-invite ics-feed-recurrence; do
+  recurring-event-body resend-invite ics-feed-recurrence host-invite; do
   git apply "$p/local-$n.diff"
 done
 grep -q '"websocket-driver": "0.7.5"' package.json
