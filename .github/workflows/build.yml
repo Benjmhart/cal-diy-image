@@ -39,6 +39,11 @@ jobs:
       - name: Upstream security PRs (patches/)
         working-directory: src
         run: sh ../patches/apply.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Our patches still do their job (patches/checks/)
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix patches/checks && sh patches/checks/run.sh src
       - name: Free disk
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
       - name: Start database

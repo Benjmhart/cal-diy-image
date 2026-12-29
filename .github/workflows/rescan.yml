@@ -1,6 +1,6 @@
 # Weekly Trivy rescan of the published image (Ben 2026-12-16, "Weekly rescan, alert"): new CVEs against the running
 # image show up without a rebuild. Fails on any CRITICAL with a fix, or a fixable HIGH not in trivy-high-baseline.txt
-# (the HIGHs known at the last build), or when upstream main moves or a patched PR closes; on failure opens an issue here (and ntfy, if the NTFY_TOPIC secret is set).
+# (the HIGHs known at the last build), or when upstream main moves, a patched PR closes or someone replies on one; on failure opens an issue here (and ntfy, if the NTFY_TOPIC secret is set).
 # ponytail: scans :latest, which is the digest micro pins as long as every push is handed to micro.
 name: rescan
 on:
@@ -52,6 +52,13 @@ jobs:
           for n in $(ls patches | grep -o '^[0-9]\{5\}' | sort -u) 30715; do   # 30715: our websocket-driver PR
             s=$(gh pr view "$n" -R calcom/cal.diy --json state --jq .state) || s=LOOKUP-FAILED
             [ "$s" = OPEN ] || note "UPSTREAM PR #$n is $s"
+          done
+          # Ben 2026-12-29 (dream): replies on the four PRs we commented on, by anyone but him or a bot, in the last 8 days.
+          since=$(date -u -d '8 days ago' +%FT%TZ)
+          for n in 30675 30628 30627 30715; do
+            r=$(gh pr view "$n" -R calcom/cal.diy --json comments,reviews --jq "[(.comments[] | [.author.login, .createdAt]), (.reviews[] | [.author.login, .submittedAt])][]
+              | select(.[1] > \"$since\" and (.[0] | IN(\"Benjmhart\", \"CLAassistant\", \"github-actions\", \"coderabbitai\", \"copilot-pull-request-reviewer\") | not)) | \"UPSTREAM PR #$n: reply by \(.[0]) \(.[1])\"") || r="UPSTREAM PR #$n replies: LOOKUP-FAILED"
+            [ -z "$r" ] || echo "$r" | while read -r l; do note "$l"; done
           done
           [ ! -s new.txt ]
       - name: Alert
